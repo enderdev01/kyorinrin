@@ -1,6 +1,6 @@
 Package {
     name: "kyorinrin"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "kyorinrin.main"
     windows: Windows { icon: "Kyorinrin.ico", product: "Kyorinrin", description: "Kyorinrin: lee y escribe Markdown", company: "Onilabs" }
     ffi: Ffi { symbols: ["kyorinrin_setup", "kyorinrin_ready", "kyorinrin_take", "kyorinrin_pick", "kyorinrin_copied", "kyorinrin_open", "kyorinrin_dark", "kyorinrin_still", "kyorinrin_name", "kyorinrin_write", "kyorinrin_question", "kyorinrin_edit_fill", "kyorinrin_edit_place", "kyorinrin_edit_hide", "kyorinrin_edit_focus", "kyorinrin_edit_revision", "kyorinrin_edit_length", "kyorinrin_edit_read", "kyorinrin_edit_key", "kyorinrin_edit_spot", "kyorinrin_genuine", "kyorinrin_clickable"]
