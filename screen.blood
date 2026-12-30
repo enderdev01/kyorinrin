@@ -51,7 +51,7 @@ const NAV: f32 = SIDEBAR - 24.0
 
 fn sidebar(mut v: ui.View<Msg>, s: State) {
     let l = s.look
-    v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: if std.os.windows() { 18.0 } else { 52.0 }, right: 12.0, bottom: 14.0 } }) { mut v =>
+    v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: nav_top(), right: 12.0, bottom: 14.0 } }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
         // La firma, al pie.
         write(mut v, "Kyorinrin", 22.0, s.h - 32.0, 150.0, 12.0, SEMIBOLD, l.muted, LEFT)
@@ -242,9 +242,8 @@ fn source_pane(mut v: ui.View<Msg>, s: State) {
 fn header(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     let back = !s.history.is_empty()
-    let left = std.num.max(s.left(), 48.0)
-    // En Windows, los botones de la ventana ocupan esa esquina.
-    let right: f32 = if std.os.windows() { 152.0 } else { 24.0 }
+    let left = s.lead()
+    let right = corner()
     v.row("cabecera", ui.Box { align: .Center, pad: ui.Insets { left: left - 40.0, top: 0.0, right, bottom: 0.0 }, ..fixed(s.pane(), HEADER) }) { mut v =>
         if s.part > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, HEADER), fill: l.hairline }) }
         // La carpeta va delante si cabe; el nombre, siempre.

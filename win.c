@@ -56,6 +56,10 @@ static BOOL CALLBACK on_window(HWND hwnd, LPARAM data) {
     return TRUE;
 }
 
+// De Blood (`ui_win.h`): la franja de arriba arrastra la ventana, menos en estos rectángulos.
+uint32_t blood_win_set_titlebar(void *hwnd, float height, uint32_t flags, const float *rects, uint32_t count);
+void kyorinrin_clickable(const float *rects, size_t count) { if (window) blood_win_set_titlebar(window, 36.0f, 0, rects, (uint32_t)(count / 4)); }
+
 void kyorinrin_setup(void) {}
 void kyorinrin_ready(void) { EnumThreadWindows(GetCurrentThreadId(), on_window, 0); }
 

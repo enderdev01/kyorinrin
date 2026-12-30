@@ -24,6 +24,8 @@ pub extern service Native {
     /// `shown` es lo que se ve de los `w` puntos de ancho.
     fn edit_place(x: f32, y: f32, shown: f32, w: f32, h: f32, size: f32, dark: i32) = "kyorinrin_edit_place";
     fn edit_hide() = "kyorinrin_edit_hide";
+    /// Windows: lo que se pulsa dentro de la franja que arrastra la ventana.
+    fn clickable(rects: [f32]) = "kyorinrin_clickable";
     fn edit_focus() = "kyorinrin_edit_focus";
     /// Sube con cada cambio que hace quien escribe.
     fn edit_revision() -> i32 = "kyorinrin_edit_revision";
@@ -66,6 +68,7 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
     let used: Vec<ui.ImageId> = []
     let desk = Desk {}
     let quick = true
+    let top: Vec<f32> = []
     let fresh = true
     let guard = Guard {}
     let cancel = std.sync.Atomic.new(false)
@@ -165,6 +168,7 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
             if s.dirty && !settled(mut s) { s.quit = false }
             changed = true
         }
+        if host != 0 { let now = s.buttons_on_top(); if now != top { Native.clickable(now); top = move now } }
         if s.quit { r.request_quit() }
         if changed { r.invalidate_all(); r.wake_now() }
         if shots.is_some() { photograph(mut r, mut s, mut capture) }

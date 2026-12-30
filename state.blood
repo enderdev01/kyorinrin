@@ -217,6 +217,24 @@ pub fn State.left(s: State) -> f32 { std.f32.floor((s.pane() - s.column()) / 2.0
 pub fn State.reach(s: State) -> f32 { std.num.max(s.page.h + MARGIN_TOP + MARGIN_BOTTOM - s.view_h(), 0.0) }
 pub fn State.name(s: State) -> str { if s.tour { "Bienvenida" } else { file_name(s.path) } }
 
+/// Lo que la cabecera deja libre a la derecha: en Windows, los botones de la ventana ocupan esa esquina.
+pub fn corner() -> f32 { if std.os.windows() { 152.0 } else { 24.0 } }
+/// Dónde empiezan los botones de la barra lateral.
+pub fn nav_top() -> f32 { if std.os.windows() { 18.0 } else { 52.0 } }
+/// Dónde empieza el texto de la cabecera.
+pub fn State.lead(s: State) -> f32 { std.num.max(s.left(), 48.0) }
+
+/// Los botones de la franja de arriba: x, y, ancho y alto de cada uno. En Windows esa franja arrastra la ventana
+/// y se quedaría con el clic de todo lo que no esté aquí.
+pub fn State.buttons_on_top(s: State) -> Vec<f32> {
+    if s.path.is_empty() { return [] }
+    let out: Vec<f32> = [s.w - corner() - 60.0, 10.0, 60.0, 28.0]
+    if !s.history.is_empty() { for n in [s.divider() + s.lead() - 40.0, 10.0, 28.0, 28.0] { out.push(n) } }
+    if s.side() >= 1.0 { for n in [s.side() - SIDEBAR + 12.0, nav_top(), SIDEBAR - 24.0, 32.0] { out.push(n) } }
+    if s.part > 0.0 { for n in [s.side() + s.half() - 40.0, 10.0, 28.0, 28.0] { out.push(n) } }
+    out
+}
+
 /// La última parte de una ruta, con cualquiera de las dos barras.
 pub fn file_name(path: str) -> str {
     let p = tidy(path)

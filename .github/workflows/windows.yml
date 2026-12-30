@@ -72,6 +72,10 @@ jobs:
           if (-not $app.WaitForExit(120000)) { $app.Kill(); Write-Warning 'No terminó en dos minutos' }
           Get-ChildItem capturas | Select-Object Name, Length
 
+      - name: Pulsar los botones de arriba
+        timeout-minutes: 2
+        run: .\windows\probar-clics.ps1
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kyorinrin-windows

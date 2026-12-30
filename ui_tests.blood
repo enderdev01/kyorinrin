@@ -25,6 +25,15 @@ fn flaws(s: State, name: str) -> Vec<str> {
     let out: Vec<str> = []
     for f in found { out.push("$name ${s.w}: ${f.rule.slug()} ${f.detail} en ${f.rect.x},${f.rect.y} ${f.rect.w}x${f.rect.h} mide ${f.measured} límite ${f.limit}") }
     for n in w.a11y.update.nodes { if n.role is .Button && n.label_len == 0u32 { out.push("$name: control sin nombre en ${n.bounds.x},${n.bounds.y}") } }
+    let top = s.buttons_on_top()
+    for n in w.a11y.update.nodes {
+        if !(n.role is .Button) { continue }
+        let .Some(at) = w.rect_of(n.id) else { continue }
+        if at.y >= 36.0 { continue }
+        let covered = false
+        for i in 0..top.len() / 4 { let (x, y) = (top[i * 4], top[i * 4 + 1]); if at.x >= x - 0.5 && at.y >= y - 0.5 && at.x + at.w <= x + top[i * 4 + 2] + 0.5 && at.y + at.h <= y + top[i * 4 + 3] + 0.5 { covered = true } }
+        if !covered { out.push("$name ${s.w}: en Windows no se podría pulsar el botón de ${at.x},${at.y}") }
+    }
     out
 }
 
@@ -40,6 +49,11 @@ test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
             all.append_move(flaws(s, "aviso y volver"))
             s.apply(.End)
             all.append_move(flaws(s, "final"))
+            s.apply(.Edit)
+            s.settle(0)
+            all.append_move(flaws(s, "editor"))
+            s.apply(.Edit)
+            s.settle(0)
             s.path = ""
             all.append_move(flaws(s, "inicio"))
             s.offer = .Some(Offer { version: "10.20.30", size: 1 })
