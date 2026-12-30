@@ -21,7 +21,7 @@ try {
     # Desde el borde derecho, en puntos.
     function Pulsar($right) {
         $r = [int[]]::new(4); [K.W]::GetClientRect($h, $r) | Out-Null
-        $p = [int[]]($r[2] - [int]($right * $scale), [int](20 * $scale)); [K.W]::ClientToScreen($h, $p) | Out-Null
+        $p = [int[]](($r[2] - [int]($right * $scale)), [int](20 * $scale)); [K.W]::ClientToScreen($h, $p) | Out-Null
         [K.W]::SetCursorPos($p[0], $p[1]) | Out-Null; Start-Sleep -Milliseconds 300
         [K.W]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 80; [K.W]::mouse_event(4, 0, 0, 0, 0)
         Start-Sleep -Milliseconds 1500
