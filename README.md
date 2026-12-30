@@ -20,6 +20,10 @@ La primera vez sale una página de bienvenida que enseña lo que puede hacer. Si
 
 La tira de colores de la derecha marca por dónde vas, y se arrastra. Un documento nunca hace que la app se conecte a internet: las imágenes de la web enseñan su nombre.
 
+## Varios documentos
+
+Abre, suelta o pega los que quieras: con más de uno, sale a la izquierda la lista de los abiertos. Un punto marca los que tienen cambios sin guardar, y cambiar de uno a otro no los pierde. Los enlaces y los documentos de una carpeta se abren en el sitio del que lees, para no llenar la lista.
+
 ## Carpetas
 
 Abre o suelta una carpeta y sus Markdown salen en árbol a la izquierda, con las subcarpetas que tengan alguno. Arriba se lee en cuál estás. Empieza por el README, si lo hay.
@@ -64,11 +68,12 @@ En Windows, `Ctrl` en vez de `⌘`.
 | Tecla | Hace |
 |---|---|
 | `⌘N` | Escribir un documento nuevo |
-| `⌘O` | Abrir un documento o una carpeta (en Windows, la carpeta tiene su propio botón) |
+| `⌘O` | Abrir documentos o una carpeta (en Windows, la carpeta tiene su propio botón) |
 | `⌘E` | Editar, o volver a leer |
 | `⌘S` | Guardar |
 | `⌘V` | Leer el Markdown que copiaste, sea texto o archivo |
-| `⌘W` | Cerrar el documento y volver al inicio |
+| `⌘W` | Cerrar el documento |
+| `Ctrl` `Tab` | Pasar al siguiente documento abierto; con `Mayús`, al anterior |
 | `⌘+` `⌘−` `⌘0` | Tamaño de letra |
 | `⌘C` `⌘A` | Copiar, elegir todo |
 | `⌘[` | Volver al documento anterior |

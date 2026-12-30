@@ -6,10 +6,14 @@ namespace kyorinrin
 pub extern service Native {
     fn setup() = "kyorinrin_setup";
     fn ready() = "kyorinrin_ready";
+    /// Windows: si la app ya está abierta, le pasa el documento y responde 1.
+    fn hand_over(path: [u8]) -> i32 = "kyorinrin_hand_over";
+    /// El primero de los que esperan a abrirse: soltados, elegidos, copiados o mandados por el sistema.
     fn take(mut out: [u8]) -> i32 = "kyorinrin_take";
-    /// Mac: un archivo o una carpeta. Windows: lo que diga `folder`.
-    fn pick(folder: i32, mut out: [u8]) -> i32 = "kyorinrin_pick";
-    fn copied(mut out: [u8]) -> i32 = "kyorinrin_copied";
+    /// Mac: archivos o carpetas. Windows: lo que diga `folder`. Quedan esperando en `take`.
+    fn pick(folder: i32) = "kyorinrin_pick";
+    /// Los archivos copiados, que quedan esperando en `take`. 0 si no hay.
+    fn copied() -> i32 = "kyorinrin_copied";
     fn open(url: [u8]) -> i32 = "kyorinrin_open";
     fn dark() -> i32 = "kyorinrin_dark";
     fn still() -> i32 = "kyorinrin_still";
@@ -52,6 +56,7 @@ pub struct Shots { folder: str, step: u64 = 0, dark: bool }
 
 fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<Feed>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native, Seal, ui.WindowHost, ui.engine.HostTextProbe } {
+    if shots.is_none() { if Native.hand_over(file ?? "") != 0 { return } }
     let s = State { look: Scheme.new(Native.dark() != 0), w: size.0, h: size.1, load: file.clone() }
     s.still = shots.is_some() || Native.still() != 0
     s.born = std.sys.Clock.now()
@@ -131,16 +136,17 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
             let folder = s.ask_folder
             s.ask = false
             s.ask_folder = false
-            if picked(folder) is .Some(path) { s.apply(.Load { path }) }
+            Native.pick(if folder { 1 } else { 0 })
         }
         if s.paste && host != 0 {
             s.paste = false
             // Copiar el archivo en el Finder o en el Explorador también vale.
-            if copied_file() is .Some(path) { s.apply(.Load { path }) } else { s.apply(.Pasted { text: ui.engine.host_clipboard_read(host) ?? "" }) }
+            if Native.copied() == 0 { s.apply(.Pasted { text: ui.engine.host_clipboard_read(host) ?? "" }) }
             changed = true
         }
-        if shots.is_none() { if taken() is .Some(path) { s.apply(.Load { path }) } }
-        if s.load.take() is .Some(path) { load(mut r, mut s, path, mut used); changed = true }
+        if shots.is_none() { while taken() is .Some(path) { s.now = std.sys.Clock.now(); s.apply(.Load { path }); if bring(mut r, mut s, mut used) { changed = true } } }
+        if bring(mut r, mut s, mut used) { changed = true }
+        if s.leaving { s.leaving = false; s.apply(.Close); if bring(mut r, mut s, mut used) { changed = true } }
         if s.rescan {
             s.rescan = false
             let from = std.sys.Clock.now()
@@ -165,7 +171,10 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
         if host != 0 && shots.is_none() { if edit(mut r, mut s, mut desk, mut used, host) { changed = true } }
         if shots.is_none() && !protect(s, mut guard, home) && s.quit {
             // Sin copia de seguridad (el disco lleno, por ejemplo), salir sí perdería los cambios.
-            if s.dirty && !settled(mut s) { s.quit = false }
+            let other: Option<u64> = .None
+            for t in s.tabs { if t.id != s.tab && t.risky() { other = .Some(t.id) } }
+            if other is .Some(id) { s.quit = false; s.select(id); let _ = bring(mut r, mut s, mut used); s.tell("Guarda este documento o ciérralo antes de salir: no se pudo hacer una copia.") }
+            else if s.dirty && !settled(mut s) { s.quit = false }
             changed = true
         }
         if host != 0 { let now = s.buttons_on_top(); if now != top { Native.clickable(now); top = move now } }
@@ -188,6 +197,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
     })
     sh.on_change { info => .Resized { w: info.w, h: info.h, focused: info.focused } }
     sh.on_close(.Quit)
+    if s.shelving() { sh.every("lista", std.time.millis(8), .Tick) }
     if s.slide.is_some() { sh.every("editor", std.time.millis(8), .Tick) }
     if s.renewing() { sh.every("novedad", std.time.millis(if s.looking { 200 } else { 60 }), .Tick) }
     if s.unread { sh.every("escribe", std.time.millis(30), .Tick) }
@@ -202,59 +212,72 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
 
 fn received(got: i32, buf: Vec<u8>) -> Option<str> { if got <= 0 { .None } else { .Some(std.text.from_utf8_lossy(buf[0..got.to_u64()])) } }
 
-fn picked(folder: bool) -> Option<str> needs { Native } {
-    let buf: Vec<u8> = Vec.filled(100000, 0u8)
-    let got = Native.pick(if folder { 1 } else { 0 }, mut buf)
-    received(got, buf)
-}
-
 fn taken() -> Option<str> needs { Native } {
     let buf: Vec<u8> = Vec.filled(100000, 0u8)
     let got = Native.take(mut buf)
     received(got, buf)
 }
 
-fn copied_file() -> Option<str> needs { Native } {
-    let buf: Vec<u8> = Vec.filled(100000, 0u8)
-    let got = Native.copied(mut buf)
-    received(got, buf)
+/// Carga lo que se haya pedido. Al abrir varios, el aviso del que falló no se lo lleva el siguiente.
+fn bring(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut used: Vec<ui.ImageId>) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    let any = false
+    let trouble = if s.telling && s.alarm { s.notice.clone() } else { "" }
+    while s.load.take() is .Some(path) {
+        any = true
+        s.dismiss()
+        load(mut r, mut s, path, mut used)
+        s.seat = .Same
+        if s.telling && s.alarm { trouble = s.notice.clone() }
+    }
+    if any && !s.telling && !trouble.is_empty() { s.tell(trouble) }
+    any
 }
 
 /// Lee un documento y sus imágenes. Si no se puede, el que estaba sigue abierto.
 fn load(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: str, mut used: Vec<ui.ImageId>) needs { std.sys.Fs, ui.WindowHost } {
-    if path == UNTITLED { let text = s.pasted.clone(); present(mut r, mut s, path, text, mut used); return }
+    if s.seat is .Of { id } { if s.index(id) is .Some(i) { if s.tabs[i].held {
+        let (base, text, tour) = (s.tabs[i].base.clone(), s.tabs[i].text.clone(), s.tabs[i].tour)
+        present(mut r, mut s, path, base, .Some(text), mut used)
+        s.tour = tour
+        return
+    } } }
+    if path == UNTITLED { let text = s.pasted.clone(); present(mut r, mut s, path, text, .None, mut used); return }
     if scan(path) is .Some(files) {
-        if files.is_empty() { s.dirty = s.source != s.saved; s.tell("No hay ningún Markdown en «${file_name(path)}»."); return }
+        if files.is_empty() { s.dirty = s.source != s.saved; s.missed(); s.tell("No hay ningún Markdown en «${file_name(path)}»."); return }
         let full = files.len() >= MAX_DOCS
         s.enter(path, move files)
-        load(mut r, mut s, "${s.folder}/${cover(s.files)}", mut used)
+        s.apply(.Load { path: "${s.folder}/${cover(s.files)}" })
+        if s.load.take() is .Some(first) { load(mut r, mut s, first, mut used) }
         if full { s.tell("Hay demasiados documentos: se ven los primeros $MAX_DOCS.") }
         return
     }
     let bytes = try { std.sys.Fs.read_regular_bounded(path, MAX_FILE)? } catch {
         std.sys.IoError { .. } => {
             // Un enlace que no llevó a nada no cuenta como paso atrás.
-            if !s.history.is_empty() { if s.history[s.history.len() - 1].0 == s.path { let _ = s.history.pop() ?? ("", 0.0) } }
+            if s.seat == .Same && !s.history.is_empty() { if s.history[s.history.len() - 1].0 == s.path { let _ = s.history.pop() ?? ("", 0.0) } }
             s.recents.retain { r => r != path }
             s.arrive = 0.0
             s.anchor = ""
             s.dirty = s.source != s.saved
+            s.missed()
             s.tell("No se pudo abrir «${file_name(path)}».")
             return
         }
     }
     let raw = bytes.view_of()
-    for i in 0..std.num.min(raw.len, 8000) { if raw[i] == 0u8 { s.dirty = s.source != s.saved; s.tell("«${file_name(path)}» no es un archivo de texto."); return } }
+    for i in 0..std.num.min(raw.len, 8000) { if raw[i] == 0u8 { s.dirty = s.source != s.saved; s.missed(); s.tell("«${file_name(path)}» no es un archivo de texto."); return } }
     let text = std.text.from_utf8_lossy(raw)
-    present(mut r, mut s, path, text, mut used)
+    present(mut r, mut s, path, text, .None, mut used)
     if std.bytes.of_str(text).view_of() != raw { s.frozen = true; if s.editing { s.apply(.Edit) } }
 }
 
-fn present(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: str, text: str, mut used: Vec<ui.ImageId>) needs { std.sys.Fs, ui.WindowHost } {
-    let doc = read(text)
+/// `now` es cómo quedó aquí, si tiene cambios sin guardar.
+fn present(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: str, text: str, now: Option<str>, mut used: Vec<ui.ImageId>) needs { std.sys.Fs, ui.WindowHost } {
+    let doc = read(now ?? text)
     let pics = pictures(mut r, s, path, doc, false, mut used)
     s.show(path, move doc, move pics)
     s.show_source(text)
+    if now is .Some(changed) { s.resume(changed) }
 }
 
 /// Las imágenes de un documento. Con `same`, las que ya estaban puestas no se leen otra vez.
@@ -350,7 +373,7 @@ fn edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut d: Desk, mut u
     let key = Native.edit_key()
     if key != 0 {
         changed = true
-        match key { 101 => s.apply(.Edit), 115 => s.apply(.Save), 110 => s.apply(.New), 111 => s.apply(.Ask), 119 => s.apply(.Close), 43 => s.apply(.Zoom { step: 1 }), 45 => s.apply(.Zoom { step: -1 }), 48 => s.apply(.Zoom { step: 0 }), _ => {} }
+        match key { 101 => s.apply(.Edit), 115 => s.apply(.Save), 110 => s.apply(.New), 111 => s.apply(.Ask), 119 => s.apply(.Close), 9 => s.apply(.Cycle { down: true }), 25 => s.apply(.Cycle { down: false }), 43 => s.apply(.Zoom { step: 1 }), 45 => s.apply(.Zoom { step: -1 }), 48 => s.apply(.Zoom { step: 0 }), _ => {} }
     }
     changed
 }
@@ -443,13 +466,13 @@ fn protect(s: State, mut g: Guard, folder: str) -> bool needs { std.sys.Fs, std.
     let now = std.sys.Clock.now()
     if s.version != g.seen { if g.seen == g.version { g.first = now }; g.seen = s.version; g.since = now }
     let file = "$folder/sin-guardar.txt"
-    if !s.unsafe_text() {
+    if !s.at_risk() {
         if g.kept { std.sys.Fs.remove(file) ?? () }
         g.kept = false
     } else {
         if s.editing && !s.quit && now - g.since < 700000000 && now - g.first < 4000000000 { return true }
         std.sys.Fs.create_dir(folder) ?? ()
-        let ok = try { std.sys.Fs.write_atomic(file, s.draft())?; true } catch { std.sys.IoError { .. } => false }
+        let ok = try { std.sys.Fs.write_atomic(file, s.drafts())?; true } catch { std.sys.IoError { .. } => false }
         if !ok { g.first = now; g.since = now; return false }
         g.kept = true
     }
@@ -460,12 +483,15 @@ fn protect(s: State, mut g: Guard, folder: str) -> bool needs { std.sys.Fs, std.
 
 /// Vuelve a lo que quedó sin guardar la última vez, con el editor abierto. El archivo no se toca.
 fn recover(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mut used: Vec<ui.ImageId>) -> bool needs { std.sys.Fs, ui.WindowHost } {
-    let bytes = try { std.sys.Fs.read_regular_bounded("$folder/sin-guardar.txt", 3 * MAX_FILE)? } catch { std.sys.IoError { .. } => return false }
-    let .Some((path, base, text)) = undraft(std.text.from_utf8_lossy(bytes.view_of())) else { return false }
+    let bytes = try { std.sys.Fs.read_regular_bounded("$folder/sin-guardar.txt", 100 * MAX_FILE)? } catch { std.sys.IoError { .. } => return false }
+    let found = undraft(std.text.from_utf8_lossy(bytes.view_of()))
+    if found.is_empty() { return false }
+    let last = found.len() - 1
     // Se parte del archivo como era entonces: si otro programa lo cambió, al guardar se avisa.
-    present(mut r, mut s, path, base, mut used)
-    s.apply(.Edit)
-    s.apply(.Typed { text })
+    for i in 0..last { let _ = s.add(Tab { id: 0, path: found[i].0.clone(), base: found[i].1.clone(), text: found[i].2.clone(), held: true, dirty: unified(found[i].1) != found[i].2 }) }
+    present(mut r, mut s, found[last].0, found[last].1, .Some(found[last].2.clone()), mut used)
+    // Con varios, se queda leyendo: así se ve la lista.
+    if last == 0 { s.apply(.Edit) }
     s.done("Aquí sigue lo que no habías guardado")
     true
 }

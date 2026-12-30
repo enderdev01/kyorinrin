@@ -180,6 +180,10 @@ test "pegar y cerrar" {
         std.r#test.assert_eq("texto", s.page.texts[0].text, "Hola")
         // No es un archivo: ni va a recientes ni sirve para buscar otros a su lado.
         assert s.recents.len() == 1 && beside(UNTITLED, "x.png").is_none()
+        // Lo pegado se abre aparte: al cerrarlo se vuelve al otro, y luego al inicio.
+        s.apply(.Close)
+        std.r#test.assert_eq("vuelve", s.load.take() ?? "", "/notas/uno.md")
+        s.show("/notas/uno.md", read(TALL), [])
         s.apply(.Close)
         s.settle(0)
         assert s.path.is_empty() && s.page.texts.is_empty() && s.history.is_empty() && s.selected().is_empty()
@@ -238,8 +242,9 @@ test "editar: se abre, cambia en vivo, y nada se pierde sin preguntar" {
         s.retype(read(s.source), [], 0)
         std.r#test.assert_eq("en vivo", s.page.texts[0].text, "Dos")
         s.path = "/notas/uno.md"
-        for wish in 0..6u64 {
-            match wish { 0 => s.apply(.Close), 1 => s.apply(.New), 2 => s.apply(.Next { down: true }), 3 => s.apply(.Load { path: "/x.md" }), 4 => s.apply(.Pasted { text: "x" }), _ => s.apply(.Follow { to: "otro.md" }) }
+        s.history.push(("/notas/otro.md", 0.0))
+        for wish in 0..4u64 {
+            match wish { 0 => s.apply(.Close), 1 => s.apply(.Visit { path: "/x.md" }), 2 => s.apply(.Back), _ => s.apply(.Follow { to: "otro.md" }) }
             std.r#test.assert_msg(s.pending.is_some() && s.load.is_none() && !s.quit && s.source == "# Dos", "se perdería: $wish")
             s.pending = .None
         }
@@ -376,12 +381,12 @@ test "lo que no se guardó se recupera" {
         assert !s.unsafe_text()
         s.apply(.Typed { text: "# Dos\n10 20 30\n" })
         assert s.unsafe_text()
-        let (path, base, text) = undraft(s.draft()) ?? ("", "", "")
+        let (path, base, text) = undraft(s.drafts())[0].clone()
         std.r#test.assert_eq("documento", path, "/notas/uno.md")
         std.r#test.assert_eq("disco", base, "\u{feff}# Añó\r\n")
         std.r#test.assert_eq("texto", text, "# Dos\n10 20 30\n")
-        let whole = s.draft()
-        for bad in ["", "x", "1 2\nabc", "0 1 1\nab", "9 9 9\nabc", whole[0..whole.len() - 1].clone()] { std.r#test.assert_msg(undraft(bad).is_none(), "«$bad» valdría") }
+        let whole = s.drafts()
+        for bad in ["", "x", "1 2\nabc", "0 1 1\nab", "9 9 9\nabc", whole[0..whole.len() - 1].clone()] { std.r#test.assert_msg(undraft(bad).is_empty(), "«$bad» valdría") }
         // Salir no pregunta: hay copia.
         s.apply(.Quit)
         assert s.quit && s.pending.is_none()
@@ -392,7 +397,7 @@ test "lo que no se guardó se recupera" {
         s.tour = true
         assert !s.unsafe_text() && s.name() == "Bienvenida"
         s.apply(.Close)
-        assert !s.tour && !s.unsafe_text()
+        assert !s.tour && !s.at_risk()
     }
 }
 

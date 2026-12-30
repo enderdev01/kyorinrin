@@ -27,11 +27,15 @@ static int32_t copy_out(NSString *path, uint8_t *out, size_t cap) {
     return (int32_t)n;
 }
 
-static NSArray<NSString *> *dropped(id<NSDraggingInfo> info) {
-    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
+static NSArray<NSString *> *paths_of(NSArray<NSURL *> *urls) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     for (NSURL *u in urls) if (u.path) [paths addObject:u.path];
     return paths;
+}
+
+static NSArray<NSString *> *dropped(id<NSDraggingInfo> info) {
+    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
+    return paths_of(urls);
 }
 
 static NSDragOperation drag_enter(id self, SEL cmd, id<NSDraggingInfo> info) { return dropped(info).count ? NSDragOperationCopy : NSDragOperationNone; }
@@ -66,26 +70,32 @@ void kyorinrin_ready(void) {
 
 int32_t kyorinrin_take(uint8_t *out, size_t cap) {
     if (!waiting.count) return 0;
-    NSString *path = waiting.lastObject;
-    [waiting removeAllObjects];
+    NSString *path = waiting.firstObject;
+    [waiting removeObjectAtIndex:0];
     return copy_out(path, out, cap);
 }
 
-int32_t kyorinrin_pick(int32_t folder, uint8_t *out, size_t cap) {
+// macOS ya manda los documentos a la app abierta (`open_files`).
+int32_t kyorinrin_hand_over(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
+
+void kyorinrin_pick(int32_t folder) {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.message = @"Elige un documento Markdown o una carpeta";
+        panel.message = @"Elige documentos Markdown o una carpeta";
+        panel.allowsMultipleSelection = YES;
         panel.canChooseDirectories = YES;
         panel.prompt = @"Abrir";
-        return [panel runModal] == NSModalResponseOK && panel.URL.path ? copy_out(panel.URL.path, out, cap) : 0;
+        if ([panel runModal] == NSModalResponseOK) receive(paths_of(panel.URLs));
     }
 }
 
-// El archivo copiado en el Finder, si lo hay.
-int32_t kyorinrin_copied(uint8_t *out, size_t cap) {
+// Los archivos copiados en el Finder, si los hay.
+int32_t kyorinrin_copied(void) {
     @autoreleasepool {
         NSArray<NSURL *> *urls = [NSPasteboard.generalPasteboard readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
-        return urls.firstObject.path ? copy_out(urls.firstObject.path, out, cap) : 0;
+        NSArray<NSString *> *paths = paths_of(urls);
+        if (paths.count) receive(paths);
+        return (int32_t)paths.count;
     }
 }
 
@@ -170,6 +180,8 @@ static int32_t revision, command;
     if (c == '=') c = '+';
     bool ours = mods == NSEventModifierFlagCommand && c && strchr("esnow+-0", c < 128 ? (int)c : 1);
     if (c == '+' && mods == (NSEventModifierFlagCommand | NSEventModifierFlagShift)) ours = true;
+    // Ctrl+Tab y Ctrl+Mayús+Tab pasan de un documento abierto a otro.
+    if ((c == 9 && mods == NSEventModifierFlagControl) || (c == 25 && mods == (NSEventModifierFlagControl | NSEventModifierFlagShift))) ours = true;
     if (!ours) return [super performKeyEquivalent:e];
     command = c;
     wake();

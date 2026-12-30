@@ -22,8 +22,10 @@
 #include <wchar.h>
 
 #define MAX_LONG_PATH 32768
-static wchar_t waiting[MAX_LONG_PATH];
-static HWND window;
+// Los documentos que esperan a abrirse, en orden.
+static wchar_t **waiting;
+static size_t waiting_count;
+static HWND window, mailbox;
 static void place_editor(void);
 
 static int32_t copy_out(const wchar_t *path, uint8_t *out, size_t cap) {
@@ -32,17 +34,51 @@ static int32_t copy_out(const wchar_t *path, uint8_t *out, size_t cap) {
     return n > 1 ? n - 1 : 0;
 }
 
+static void receive(const wchar_t *path) {
+    if (!path[0]) return;
+    wchar_t **more = realloc(waiting, (waiting_count + 1) * sizeof *more);
+    if (!more) return;
+    waiting = more;
+    if ((waiting[waiting_count] = _wcsdup(path))) waiting_count++;
+}
+
+static int32_t receive_drop(HDROP drop) {
+    static wchar_t path[MAX_LONG_PATH];
+    UINT n = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+    for (UINT i = 0; i < n; i++) if (DragQueryFileW(drop, i, path, MAX_LONG_PATH)) receive(path);
+    return (int32_t)n;
+}
+
+// El buzón: otro Kyorinrin que se abre deja aquí su documento y se cierra. Así hay una sola app con todos.
+#define MAILBOX L"KyorinrinBuzon"
+#define MAIL 0x4B594F52
+static LRESULT CALLBACK on_mail(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+    if (message != WM_COPYDATA) return DefWindowProcW(hwnd, message, w, l);
+    const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)l;
+    size_t n = c->cbData / sizeof(wchar_t);
+    const wchar_t *path = c->lpData;
+    if (c->dwData != MAIL || !path || n == 0 || n > MAX_LONG_PATH || path[n - 1]) return 0;
+    receive(path);
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    return 1;
+}
+
 static LRESULT CALLBACK on_message(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     (void)data;
     if (message == WM_DROPFILES) {
         HDROP drop = (HDROP)w;
-        if (DragQueryFileW(drop, 0, NULL, 0) < MAX_LONG_PATH) DragQueryFileW(drop, 0, waiting, MAX_LONG_PATH);
+        receive_drop(drop);
         DragFinish(drop);
         return 0;
     }
     // El editor es otra ventana: va con esta.
     if (message == WM_WINDOWPOSCHANGED) { LRESULT r = DefSubclassProc(hwnd, message, w, l); place_editor(); return r; }
-    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, on_message, id);
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, on_message, id);
+        // Al actualizarse, la versión nueva no debe entregar su documento a esta, que se está cerrando.
+        if (mailbox) { DestroyWindow(mailbox); mailbox = NULL; }
+    }
     return DefSubclassProc(hwnd, message, w, l);
 }
 
@@ -61,56 +97,88 @@ uint32_t blood_win_set_titlebar(void *hwnd, float height, uint32_t flags, const 
 void kyorinrin_clickable(const float *rects, size_t count) { if (window) blood_win_set_titlebar(window, 36.0f, 0, rects, (uint32_t)(count / 4)); }
 
 void kyorinrin_setup(void) {}
-void kyorinrin_ready(void) { EnumThreadWindows(GetCurrentThreadId(), on_window, 0); }
+void kyorinrin_ready(void) {
+    EnumThreadWindows(GetCurrentThreadId(), on_window, 0);
+    if (!window || mailbox) return;
+    WNDCLASSW c = { .lpfnWndProc = on_mail, .hInstance = GetModuleHandleW(NULL), .lpszClassName = MAILBOX };
+    RegisterClassW(&c);
+    mailbox = CreateWindowExW(0, MAILBOX, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, c.hInstance, NULL);
+}
+
+int32_t kyorinrin_hand_over(const uint8_t *path, size_t len) {
+    static wchar_t name[MAX_LONG_PATH], full[MAX_LONG_PATH];
+    HWND other = FindWindowExW(HWND_MESSAGE, NULL, MAILBOX, NULL);
+    if (!other) return 0;
+    if (len) {
+        int n = len < INT32_MAX ? MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)len, name, MAX_LONG_PATH - 1) : 0;
+        if (n <= 0) return 0;
+        name[n] = 0;
+        // La otra puede estar en otra carpeta.
+        DWORD got = GetFullPathNameW(name, MAX_LONG_PATH, full, NULL);
+        if (!got || got >= MAX_LONG_PATH) return 0;
+    }
+    DWORD process = 0;
+    GetWindowThreadProcessId(other, &process);
+    AllowSetForegroundWindow(process);
+    COPYDATASTRUCT c = { .dwData = MAIL, .cbData = (DWORD)((wcslen(full) + 1) * sizeof(wchar_t)), .lpData = full };
+    DWORD_PTR taken = 0;
+    // Si no contesta, esta se abre como siempre.
+    return SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 3000, &taken) && taken == 1;
+}
 
 int32_t kyorinrin_take(uint8_t *out, size_t cap) {
-    int32_t n = copy_out(waiting, out, cap);
-    waiting[0] = 0;
+    if (!waiting_count) return 0;
+    int32_t n = copy_out(waiting[0], out, cap);
+    free(waiting[0]);
+    memmove(waiting, waiting + 1, --waiting_count * sizeof *waiting);
     return n;
 }
 
-static int32_t pick_folder(uint8_t *out, size_t cap) {
+static void pick_folder(void) {
     HRESULT started = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     IFileOpenDialog *dialog = NULL;
     IShellItem *item = NULL;
     PWSTR path = NULL;
-    int32_t n = 0;
     if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&dialog))) {
         IFileOpenDialog_SetOptions(dialog, FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
         IFileOpenDialog_SetTitle(dialog, L"Elige una carpeta con documentos Markdown");
         if (SUCCEEDED(IFileOpenDialog_Show(dialog, GetActiveWindow())) && SUCCEEDED(IFileOpenDialog_GetResult(dialog, &item))) {
-            if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path))) { n = copy_out(path, out, cap); CoTaskMemFree(path); }
+            if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path))) { receive(path); CoTaskMemFree(path); }
             IShellItem_Release(item);
         }
         IFileOpenDialog_Release(dialog);
     }
     if (SUCCEEDED(started)) CoUninitialize();
-    return n;
 }
 
-int32_t kyorinrin_pick(int32_t folder, uint8_t *out, size_t cap) {
-    if (folder) return pick_folder(out, cap);
-    static wchar_t path[MAX_LONG_PATH];
+void kyorinrin_pick(int32_t folder) {
+    if (folder) { pick_folder(); return; }
+    static wchar_t path[8 * MAX_LONG_PATH], full[MAX_LONG_PATH];
     path[0] = 0;
     OPENFILENAMEW o = { .lStructSize = sizeof o };
     o.hwndOwner = GetActiveWindow();
     o.lpstrFilter = L"Markdown\0*.md;*.markdown;*.mdown;*.mkd;*.mdx;*.txt\0Todos los archivos\0*.*\0";
     o.lpstrFile = path;
-    o.nMaxFile = MAX_LONG_PATH;
-    o.lpstrTitle = L"Elige un documento Markdown";
-    o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_EXPLORER;
-    return GetOpenFileNameW(&o) ? copy_out(path, out, cap) : 0;
+    o.nMaxFile = 8 * MAX_LONG_PATH;
+    o.lpstrTitle = L"Elige documentos Markdown";
+    o.Flags = OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&o)) return;
+    // Uno solo llega como ruta entera; varios, como la carpeta y detrás cada nombre.
+    if (!o.nFileOffset || path[o.nFileOffset - 1]) { receive(path); return; }
+    const wchar_t *slash = path[wcslen(path) - 1] == L'\\' ? L"" : L"\\";
+    for (const wchar_t *name = path + o.nFileOffset; *name; name += wcslen(name) + 1) {
+        int n = swprintf(full, MAX_LONG_PATH, L"%ls%ls%ls", path, slash, name);
+        if (n > 0) receive(full);
+    }
 }
 
-// El archivo copiado en el Explorador, si lo hay.
-int32_t kyorinrin_copied(uint8_t *out, size_t cap) {
-    static wchar_t path[MAX_LONG_PATH];
-    path[0] = 0;
+// Los archivos copiados en el Explorador, si los hay.
+int32_t kyorinrin_copied(void) {
     if (!IsClipboardFormatAvailable(CF_HDROP) || !OpenClipboard(NULL)) return 0;
     HDROP files = (HDROP)GetClipboardData(CF_HDROP);
-    if (files) DragQueryFileW(files, 0, path, MAX_LONG_PATH);
+    int32_t n = files ? receive_drop(files) : 0;
     CloseClipboard();
-    return copy_out(path, out, cap);
+    return n;
 }
 
 int32_t kyorinrin_open(const uint8_t *url, size_t len) {
@@ -227,6 +295,7 @@ static LRESULT CALLBACK on_text(HWND hwnd, UINT message, WPARAM w, LPARAM l, UIN
     if (message == WM_KEYDOWN && ctrl) {
         int c = w == VK_OEM_PLUS || w == VK_ADD ? '+' : w == VK_OEM_MINUS || w == VK_SUBTRACT ? '-' : w == '0' || w == VK_NUMPAD0 ? '0' : w == 'E' || w == 'S' || w == 'N' || w == 'O' || w == 'W' ? (int)w + 32 : 0;
         if (c) { command = c; return 0; }
+        if (w == VK_TAB) { command = GetKeyState(VK_SHIFT) < 0 ? 25 : 9; return 0; }
         // Formatos de RichEdit que aquí no existen.
         if (w == 'B' || w == 'I' || w == 'U' || w == 'L' || w == 'R' || w == 'J' || w == '1' || w == '2' || w == '5') return 0;
     }

@@ -1,0 +1,317 @@
+namespace kyorinrin
+
+// Los documentos abiertos a la vez. El que se ve vive en `State`; de los demás solo se guarda lo que haría falta para volver:
+// un archivo sin cambios se lee otra vez del disco.
+
+/// Lo que miden el rótulo «Abiertos» y el aire de debajo de la lista.
+const SHELF_HEAD: f32 = 24.0
+const SHELF_FOOT: f32 = 8.0
+const SHELF_ROWS: f32 = 8.0
+/// Lo que tarda una fila, o la lista entera, en salir por la izquierda: lo mismo, y con la misma curva, que la barra lateral.
+const LEAVE: u64 = 280000000
+
+pub struct Tab {
+    id: u64, path: str
+    tour: bool = false
+    y: f32 = 0.0
+    history: Vec<(str, f32)> = []
+    /// Con `held`, el texto no se puede volver a leer del disco: cómo está allí y cómo quedó aquí.
+    held: bool = false
+    base: str = ""
+    text: str = ""
+    dirty: bool = false
+}
+
+/// Dónde se pone lo próximo que se cargue.
+@derive(Copy, Eq)
+pub enum Seat { Same, New, Of { id: u64 } }
+
+/// Una fila que se acaba de cerrar y todavía se está yendo.
+pub struct Gone { title: str, pos: u64, at: u64 }
+
+/// Se perdería al cerrar la app.
+fn Tab.risky(t: Tab) -> bool { t.dirty || t.path == UNTITLED && !t.tour && !t.text.trim().is_empty() }
+
+fn State.index(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn State.path_at(s: State, i: u64) -> str { if s.tabs[i].id == s.tab { s.path.clone() } else { s.tabs[i].path.clone() } }
+
+/// El documento abierto que está en `path`, si lo hay.
+fn State.tab_of(s: State, path: str) -> Option<u64> {
+    if path == UNTITLED { return .None }
+    let want = tidy(path)
+    for i in 0..s.tabs.len() { if tidy(s.path_at(i)) == want { return .Some(s.tabs[i].id) } }
+    .None
+}
+
+/// Una hoja en blanco o la bienvenida, sin tocar: lo que se abra ocupa su sitio.
+fn State.spare(s: State) -> bool { s.path == UNTITLED && !s.dirty && (s.tour || s.source.trim().is_empty()) }
+
+/// Abre un documento aparte, o va a él si ya estaba abierto.
+fn State.seek(mut s: State, path: str) {
+    s.arrive = 0.0
+    s.anchor = ""
+    s.seat = if s.spare() { .Same } else { .New }
+    if s.tab_of(path) is .Some(id) {
+        if id != s.tab { s.select(id); return }
+        // Volver a abrir el que se ve lo lee otra vez, salvo que tenga cambios.
+        if s.dirty { return }
+        s.seat = .Same
+        s.arrive = s.scroll
+    }
+    s.load = .Some(path.clone())
+}
+
+/// Abre un documento en el sitio del que se ve: así recorrer una carpeta no deja uno abierto por cada clic.
+fn State.visit(mut s: State, path: str) {
+    if s.tab_of(path) is .Some(id) { if id != s.tab { s.select(id); return } }
+    s.seat = .Same
+    s.arrive = 0.0
+    s.anchor = ""
+    s.load = .Some(path.clone())
+}
+
+fn State.select(mut s: State, id: u64) {
+    let .Some(i) = s.index(id) else { return }
+    if id == s.tab { return }
+    s.seat = .Of { id }
+    s.arrive = s.tabs[i].y
+    s.anchor = ""
+    s.load = .Some(s.tabs[i].path.clone())
+}
+
+/// El siguiente o el anterior de la lista, dando la vuelta.
+fn State.cycle(mut s: State, down: bool) {
+    let n = s.tabs.len()
+    let .Some(i) = s.index(s.tab) else { return }
+    if n > 1 { let id = s.tabs[(if down { i + 1 } else { i + n - 1 }) % n].id; s.select(id) }
+}
+
+/// Guarda lo que hace falta para volver al documento que se ve.
+fn State.park(mut s: State) {
+    let .Some(i) = s.index(s.tab) else { return }
+    let held = s.dirty || s.path == UNTITLED
+    let was = Tab { id: s.tab, path: s.path.clone(), tour: s.tour, y: s.scroll, held, dirty: s.dirty, base: if held { s.encoded(s.saved) } else { "" }, text: if held { s.source.clone() } else { "" }, history: std.mem.take(mut s.history) }
+    s.tabs[i] = move was
+}
+
+/// Justo antes de enseñar lo que se cargó: deja el que había y ocupa el sitio nuevo.
+fn State.sit(mut s: State) {
+    let seat = s.seat
+    s.seat = .Same
+    if seat is .Of { id } { if s.index(id) is .Some(i) {
+        s.park()
+        s.tab = id
+        s.history = std.mem.take(mut s.tabs[i].history)
+        s.look_at(i)
+        return
+    } }
+    if seat == .Same && s.index(s.tab).is_some() { return }
+    s.park()
+    s.history = []
+    s.tab = s.add(Tab { id: 0, path: "" })
+    let last = s.tabs.len() - 1
+    s.look_at(last)
+}
+
+/// Pone un documento al final de la lista.
+fn State.add(mut s: State, move t: Tab) -> u64 {
+    s.last_tab += 1
+    t.id = s.last_tab
+    s.tabs.push(move t)
+    s.reshelve()
+    s.last_tab
+}
+
+/// Quita un documento de la lista; su fila sale por la izquierda.
+fn State.drop(mut s: State, i: u64) {
+    s.gone = if s.still { .None } else { .Some(Gone { title: s.title(i), pos: i, at: s.now }) }
+    let id = s.tabs[i].id
+    s.tabs.retain { t => t.id != id }
+    s.version += 1
+    s.reshelve()
+    let y = s.tabs_y
+    s.shift(y)
+}
+
+/// Cierra uno. Si tiene cambios, antes se enseña: la pregunta es sobre algo que se está viendo.
+fn State.shut(mut s: State, id: u64) {
+    let .Some(i) = s.index(id) else { return }
+    if id == s.tab { s.apply(.Close) } else if s.tabs[i].dirty { s.select(id); s.leaving = true } else { s.drop(i) }
+}
+
+/// Cierra el que se ve y enseña el que ocupa su lugar. Falso si era el único.
+fn State.close_one(mut s: State) -> bool {
+    let .Some(i) = s.index(s.tab) else { return false }
+    if s.tabs.len() < 2 { return false }
+    s.drop(i)
+    let id = s.tabs[std.num.min(i, s.tabs.len() - 1)].id
+    s.select(id)
+    if s.editing { s.edit(false) }
+    true
+}
+
+/// Lo que se quería enseñar no se pudo abrir. Si era uno de la lista, ya no existe: se quita.
+fn State.missed(mut s: State) {
+    let seat = s.seat
+    s.seat = .Same
+    if seat is .Of { id } { if s.index(id) is .Some(i) {
+        s.drop(i)
+        if s.index(s.tab).is_some() { return }
+        if s.tabs.is_empty() { s.apply(.Close) } else { let next = s.tabs[s.tabs.len() - 1].id; s.select(next) }
+    } }
+}
+
+// ---- Cómo se enseña
+
+/// La lista aparece cuando hay más de uno, y se va al quedar uno solo.
+fn State.reshelve(mut s: State) {
+    let goal: f32 = if s.tabs.len() > 1 { 1.0 } else { 0.0 }
+    let going: f32 = if s.shelf_glide is .Some(_) { s.shelf_goal } else { s.shelf }
+    s.shelf_goal = goal
+    if goal == going { return }
+    if s.still { s.shelf = goal } else { s.shelf_glide = .Some(Glide { from: s.shelf, at: s.now }) }
+}
+
+/// Cuánto lleva algo que empezó en `at`, de 0 a 1.
+fn State.along(s: State, at: u64) -> f32 { std.num.clamp((s.now - std.num.min(at, s.now)).to_f32() / LEAVE.to_f32(), 0.0, 1.0) }
+
+pub fn State.shelving(s: State) -> bool { s.shelf_glide.is_some() || s.gone.is_some() }
+
+fn State.advance_shelf(mut s: State) {
+    if s.shelf_glide is .Some(g) {
+        let t = s.along(g.at)
+        s.shelf = g.from + (s.shelf_goal - g.from) * ease_both(t)
+        if t >= 1.0 { s.shelf = s.shelf_goal; s.shelf_glide = .None }
+    }
+    if s.gone is .Some(g) { if s.along(g.at) >= 1.0 { s.gone = .None } }
+    let y = s.tree_y
+    s.climb(y)
+}
+
+/// De la fila que se va: cuánto se ve de ancho y cuánto ocupa de alto. Primero sale y luego se cierra el hueco.
+/// Si se va la lista entera, la fila no se mueve por su cuenta.
+fn State.gone_size(s: State) -> (f32, f32) {
+    let .Some(g) = s.gone else { return (0.0, 0.0) }
+    if s.tabs.len() < 2 { return (1.0, 1.0) }
+    let t = s.along(g.at)
+    (1.0 - ease_both(std.num.min(t / 0.75, 1.0)), 1.0 - ease_both(std.num.clamp((t - 0.35) / 0.65, 0.0, 1.0)))
+}
+
+/// Lo que miden las filas que se ven. En una ventana baja se ven menos y se desplazan.
+fn State.shelf_room(s: State) -> f32 {
+    let (_, tall) = s.gone_size()
+    let most = std.num.clamp(std.f32.floor((s.h - s.list_used() - SHELF_HEAD - SHELF_FOOT - 2.0 * LEAF) / LEAF), 1.0, SHELF_ROWS)
+    std.num.min(s.tabs.len().to_f32() + tall, most) * LEAF
+}
+
+/// Lo que ocupa la lista en la barra lateral.
+pub fn State.shelf_h(s: State) -> f32 { if s.shelf <= 0.0 { 0.0 } else { (SHELF_HEAD + s.shelf_room() + SHELF_FOOT) * s.shelf } }
+
+/// Sin carpeta, el índice va justo debajo y parecería otro documento abierto: lleva su rótulo.
+fn State.caption_h(s: State) -> f32 { if s.folder.is_empty() { SHELF_HEAD * s.shelf } else { 0.0 } }
+
+fn State.shift(mut s: State, y: f32) { s.tabs_y = std.num.clamp(y, 0.0, std.num.max(s.tabs.len().to_f32() * LEAF - s.shelf_room(), 0.0)) }
+
+/// Deja a la vista la fila `i`.
+fn State.look_at(mut s: State, i: u64) {
+    let top = i.to_f32() * LEAF
+    let y = std.num.clamp(s.tabs_y, top + LEAF - s.shelf_room(), top)
+    s.shift(y)
+}
+
+/// El nombre de un documento abierto. Lo que no es un archivo se llama como empieza; dos archivos iguales, con su carpeta.
+pub fn State.title(s: State, i: u64) -> str {
+    let mine = s.tabs[i].id == s.tab
+    if if mine { s.tour } else { s.tabs[i].tour } { return "Bienvenida" }
+    let path = s.path_at(i)
+    if path == UNTITLED { return if mine { opening_words(s.source) } else { opening_words(s.tabs[i].text) } }
+    let name = file_name(path)
+    for j in 0..s.tabs.len() { if j != i && file_name(s.path_at(j)) == name && s.path_at(j) != path { return "${file_name(folder_of(tidy(path)))}/$name" } }
+    name
+}
+
+/// La primera línea con letras, sin las marcas de Markdown de delante.
+fn opening_words(text: str) -> str {
+    let from: u64 = 0
+    while from < text.len() {
+        let end = text.find_from("\n", from) ?? text.len()
+        let at = from
+        // Espacios y «# * - > `».
+        while at < end && match text.byte(at) { 35u8 | 42u8 | 45u8 | 62u8 | 96u8 => true, b => b <= 32u8 } { at += 1 }
+        if at < end { return text[at..end].trim().clone() }
+        from = end + 1
+    }
+    UNTITLED
+}
+
+fn open_docs(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    // La separación entre bloques de la barra lateral ya pone 2 puntos.
+    let h = s.shelf_h() - 2.0
+    if h < 1.0 || s.shelf < 0.01 { return }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("abiertos", ui.Box { style: clip, justify: .End, ..fixed(NAV * s.shelf, h) }) { mut v => v.col("dentro", fixed(NAV, h)) { mut v =>
+        v.stack("rotulo", fixed(NAV, SHELF_HEAD)) { mut v => write(mut v, "Abiertos", 10.0, 3.0, NAV - 20.0, 12.0, MEDIUM, l.muted, LEFT) }
+        let room = s.shelf_room()
+        let extra: u64 = if s.gone.is_some() { 1 } else { 0 }
+        let n = s.tabs.len() + extra
+        let first = std.num.min((s.tabs_y / LEAF).to_u64(), n)
+        let end = std.num.min(((s.tabs_y + room) / LEAF).to_u64() + 1 + extra, n)
+        let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * LEAF - s.tabs_y, sticky: .None, count: n }
+        v.list("documentos", ui.Box { style: clip, ..fixed(NAV, room) }, at) { mut v =>
+            let hole = if s.gone is .Some(g) { g.pos } else { n }
+            for k in first..end { if k == hole { leaving_row(mut v, s) } else { open_row(mut v, s, if k > hole { k - 1 } else { k }) } }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Shift { dy }) } else { .Pass } }
+    } }
+}
+
+fn outline_caption(mut v: ui.View<Msg>, s: State) {
+    let h = s.caption_h() - 2.0
+    if h < 1.0 { return }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("rotulo indice", ui.Box { style: clip, justify: .End, ..fixed(NAV * s.shelf, h) }) { mut v => v.stack("dentro", fixed(NAV, SHELF_HEAD)) { mut v =>
+        write(mut v, if s.page.heads.is_empty() { "" } else { "Índice" }, 10.0, 1.0, NAV - 20.0, 12.0, MEDIUM, s.look.muted, LEFT)
+    } }
+}
+
+fn open_row(mut v: ui.View<Msg>, s: State, i: u64) {
+    let l = s.look
+    let id = s.tabs[i].id
+    let on = id == s.tab
+    let dirty = if on { s.dirty } else { s.tabs[i].dirty }
+    let title = s.title(i)
+    let style = row_style(mut v, s, l.surface, on, 7.0)
+    v.row("d$id", ui.Box { style, align: .Center, justify: .End, ..fixed(NAV, LEAF) }) { mut v =>
+        v.on_click(.Pick { id })
+        if on { v.describe(ui.SELECTED, "") }
+        write(mut v, title, 10.0, 6.0, NAV - (if dirty { 54.0f32 } else { 42.0 }), 12.5, if on { MEDIUM } else { REGULAR }, if on { l.text } else { l.muted }, LEFT)
+        // Sin guardar.
+        if dirty { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(NAV - 38.0, 11.0, 6.0, 6.0), fill: l.text, radius: 3.0 }) }
+        spoken(mut v, if dirty { "$title, con cambios sin guardar" } else { title })
+        // Sin fondo propio: se ve el de la fila.
+        let base = if on { l.selected } else { l.surface }
+        let quiet = v.style(ui.Style { radius: 7.0, hover_bg: .Some(over(base, l.text, 0.1)), pressed_bg: .Some(over(base, l.text, 0.16)) })
+        v.row("cerrar", ui.Box { style: quiet, align: .Center, justify: .Center, ..fixed(28.0, LEAF) }) { mut v =>
+            v.on_click(.Shut { id })
+            icon(mut v, "i", "xmark", 9.5, l.muted)
+            spoken(mut v, "Cerrar $title")
+        }
+    }
+}
+
+/// La fila cerrada: sale por la izquierda y las de abajo suben.
+fn leaving_row(mut v: ui.View<Msg>, s: State) {
+    let .Some(g) = s.gone else { return }
+    let (wide, tall) = s.gone_size()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("yendo", ui.Box { style: clip, justify: .End, ..fixed(NAV * wide, LEAF * tall) }) { mut v => v.row("fila", ui.Box { align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 }, ..fixed(NAV, LEAF) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, NAV, LEAF), fill: s.look.selected, radius: 7.0 })
+        write(mut v, g.title, 10.0, 6.0, NAV - 42.0, 12.5, REGULAR, s.look.text, LEFT)
+        icon(mut v, "i", "xmark", 9.5, s.look.muted)
+    } }
+}

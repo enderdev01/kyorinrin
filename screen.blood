@@ -24,6 +24,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 119u32 }, cmd, if s.path.is_empty() { .Quit } else { .Close })
     if !s.path.is_empty() { v.key(.Char { ch: 101u32 }, cmd, .Edit); v.key(.Char { ch: 115u32 }, cmd, .Save) }
     v.key(.Char { ch: 91u32 }, cmd, .Back)
+    // Blood llama `cmd` a la tecla Ctrl de Windows.
+    if s.tabs.len() > 1 { for back in [false, true] { v.key(.Tab, if std.os.windows() { ui.Mods { cmd: true, shift: back } } else { ui.Mods { ctrl: true, shift: back } }, .Cycle { down: !back }) } }
     if s.telling { v.key(.Escape, ui.Mods {}, .Dismiss) }
     v.key(.Char { ch: 99u32 }, cmd, .Copy)
     v.key(.Char { ch: 97u32 }, cmd, .All)
@@ -61,6 +63,7 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         action_row(mut v, s, "pegar", "doc.on.clipboard", "Pegar", "V", "Pegar un Markdown copiado", .Paste)
         action_row(mut v, s, "editar", "pencil", "Editar", "E", "Editar este documento", .Edit)
         v.spacer("aire", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
+        open_docs(mut v, s)
         if s.news() { news(mut v, s, NAV) }
         if !s.folder.is_empty() {
             v.row("vistas", ui.Box { gap: 4.0, ..fixed(NAV, 36.0) }) { mut v =>
@@ -68,6 +71,7 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
                 view_button(mut v, s, "indice", "Índice", s.outline, .Outline { on: true })
             }
         }
+        outline_caption(mut v, s)
         if s.folder.is_empty() || s.outline { outline_list(mut v, s) } else { file_tree(mut v, s) }
         zoom_row(mut v, s)
     }
@@ -114,7 +118,7 @@ fn file_tree(mut v: ui.View<Msg>, s: State) {
             let x = 8.0 + 12.0 * std.num.min(f.depth, 6).to_f32()
             // La clave es la ruta: al plegar, cada fila sigue siendo la misma.
             v.row(if f.folder { "${f.path}/" } else { f.path }, ui.Box { style, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 }, ..fixed(NAV, LEAF) }) { mut v =>
-                v.on_click(if f.folder { .Fold { path: f.path.clone() } } else { .Load { path: "${s.folder}/${f.path}" } })
+                v.on_click(if f.folder { .Fold { path: f.path.clone() } } else { .Visit { path: "${s.folder}/${f.path}" } })
                 if on { v.describe(ui.SELECTED, "") }
                 write(mut v, f.name, x + 15.0, 6.0, NAV - x - 23.0, 12.5, if f.folder { MEDIUM } else { REGULAR }, if on || f.folder { l.text } else { l.muted }, LEFT)
                 if f.folder { icon(mut v, "i", if f.open { "chevron.down" } else { "chevron.right" }, 9.0, l.muted) }

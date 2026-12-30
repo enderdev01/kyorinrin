@@ -34,8 +34,15 @@ pub enum Msg {
     Ask
     /// En Windows el diálogo de archivos no elige carpetas.
     AskFolder
-    /// Un documento o una carpeta.
+    /// Un documento, que se abre junto a los que haya, o una carpeta.
     Load { path: str }
+    /// Un documento de la carpeta, en el sitio del que se ve.
+    Visit { path: str }
+    /// De los documentos abiertos: enseñar uno, cerrarlo, pasar al de al lado y desplazar la lista.
+    Pick { id: u64 }
+    Shut { id: u64 }
+    Cycle { down: bool }
+    Shift { dy: f32 }
     /// Abre o cierra una carpeta del árbol.
     Fold { path: str }
     Climb { dy: f32 }
@@ -102,6 +109,19 @@ pub struct State {
     leaves: Vec<Leaf> = []
     tree_y: f32 = 0.0
     outline: bool = false
+    /// Los documentos abiertos (`tabs.blood`) y cuál se ve.
+    tabs: Vec<Tab> = []
+    tab: u64 = 0
+    last_tab: u64 = 0
+    tabs_y: f32 = 0.0
+    seat: Seat = .Same
+    /// Cuánto se ha abierto su lista, de 0 a 1, y hacia dónde va.
+    shelf: f32 = 0.0
+    shelf_goal: f32 = 0.0
+    shelf_glide: Option<Glide> = .None
+    gone: Option<Gone> = .None
+    /// En cuanto se enseñe el que se eligió, cerrarlo.
+    leaving: bool = false
     /// Lo último que se pegó, por si se vuelve a ello.
     pasted: str = ""
     /// El Markdown tal como está ahora, con saltos de línea «\n», y como quedó en el disco.
@@ -273,30 +293,50 @@ fn State.done(mut s: State, text: str) { s.tell(text); s.alarm = false }
 pub fn State.linger(s: State) -> u64 { std.num.clamp(1500 + 55 * s.notice.len(), 2000, 6000) }
 fn State.dismiss(mut s: State) { s.telling = false; s.copied = .None; s.held = false; s.due = false }
 
-/// Hay texto que no está en ningún archivo: si la app se cierra, hay que poder recuperarlo.
+/// El documento que se ve tiene texto que no está en ningún archivo: si la app se cierra, hay que poder recuperarlo.
 pub fn State.unsafe_text(s: State) -> bool { s.dirty || s.path == UNTITLED && !s.tour && !s.source.trim().is_empty() }
 
-/// La copia de seguridad: de qué documento es, cómo está en el disco y cómo quedó aquí. Delante, lo que mide cada parte.
-pub fn State.draft(s: State) -> str {
-    let base = s.encoded(s.saved)
-    "${s.path.len()} ${base.len()} ${s.source.len()}\n${s.path}$base${s.source}"
+/// Lo mismo, contando todos los abiertos.
+pub fn State.at_risk(s: State) -> bool {
+    for t in s.tabs { if t.id != s.tab && t.risky() { return true } }
+    s.unsafe_text()
 }
 
-/// Al revés que `draft`. Nada si está a medias.
-pub fn undraft(text: str) -> Option<(str, str, str)> {
-    let from = text.find("\n") ?? return .None
-    let sizes = text[0..from].clone().split(" ")
-    if sizes.len() != 3 { return .None }
-    let a = from + 1 + (std.num.parse_u64(sizes[0]) ?? return .None)
-    let b = a + (std.num.parse_u64(sizes[1]) ?? return .None)
-    let c = b + (std.num.parse_u64(sizes[2]) ?? return .None)
-    if c != text.len() || a == from + 1 { return .None }
-    .Some((text[from + 1..a].clone(), text[a..b].clone(), text[b..c].clone()))
+/// La copia de seguridad: los documentos con texto sin guardar, uno tras otro. El que se ve va el último.
+pub fn State.drafts(s: State) -> str {
+    let out = ""
+    for t in s.tabs { if t.id != s.tab && t.risky() { out.push(draft(t.path, t.base, t.text)) } }
+    if s.unsafe_text() { out.push(draft(s.path, s.encoded(s.saved), s.source)) }
+    out
 }
 
-/// Falso mientras haya cambios sin guardar y `msg` los perdería. Salir no pierde nada: queda la copia de seguridad.
+/// De qué documento es, cómo está en el disco y cómo quedó aquí. Delante, lo que mide cada parte.
+fn draft(path: str, base: str, text: str) -> str { "${path.len()} ${base.len()} ${text.len()}\n$path$base$text" }
+
+/// Al revés que `drafts`. Si algo está a medias, lo que haya entero antes.
+pub fn undraft(text: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let from = text.find_from("\n", at) ?? return out
+        let sizes = text[at..from].clone().split(" ")
+        if sizes.len() != 3 { return out }
+        let n: [u64; 3] = [std.num.parse_u64(sizes[0]) ?? return out, std.num.parse_u64(sizes[1]) ?? return out, std.num.parse_u64(sizes[2]) ?? return out]
+        if n[0] == 0 || n[0] > text.len() || n[1] > text.len() || n[2] > text.len() { return out }
+        let a = from + 1 + n[0]
+        let b = a + n[1]
+        let c = b + n[2]
+        if c > text.len() { return out }
+        out.push((text[from + 1..a].clone(), text[a..b].clone(), text[b..c].clone()))
+        at = c
+    }
+    out
+}
+
+/// Verdadero si hay cambios sin guardar y `msg` los perdería. Salir no pierde nada: queda la copia de seguridad.
+/// Abrir otro tampoco: este se queda en la lista.
 fn State.loses(s: State, msg: Msg) -> bool {
-    s.dirty && match msg { .Load { .. } | .Next { .. } | .New | .Close => true, .Pasted { text } => !text.trim().is_empty(), .Back => !s.history.is_empty(), _ => false }
+    s.dirty && match msg { .Close => true, .Visit { path } => s.tab_of(path) is .None, .Back => !s.history.is_empty(), _ => false }
 }
 
 /// Abre o cierra el editor desde donde esté: se puede cambiar de idea a mitad de camino.
@@ -338,29 +378,34 @@ pub fn State.apply(mut s: State, move msg: Msg) {
             if focused && !s.focused && s.now > s.looked + LOOK_EVERY { s.look_for_update() }
             s.focused = focused
         }
-        .Tick => s.advance()
+        .Tick => { s.advance(); s.advance_shelf() }
         .Ask => s.ask = true
         .AskFolder => s.ask_folder = true
         .Fold { path } => { if s.closed.contains(path) { s.closed.retain { c => c != path } } else { s.closed.push(path) }; s.replant() }
         .Climb { dy } => { let y = s.tree_y + dy; s.climb(y) }
         .Outline { on } => s.outline = on
-        .Next { down } => if s.neighbour(down) is .Some(path) { s.apply(.Load { path }) }
-        .Load { path } => { s.arrive = 0.0; s.anchor = ""; s.load = .Some(path) }
+        .Next { down } => if s.neighbour(down) is .Some(path) { s.apply(.Visit { path }) }
+        .Load { path } => s.seek(path)
+        .Visit { path } => s.visit(path)
+        .Pick { id } => s.select(id)
+        .Shut { id } => s.shut(id)
+        .Cycle { down } => s.cycle(down)
+        .Shift { dy } => { let y = s.tabs_y + dy; s.shift(y) }
         .Paste => s.paste = true
         .Pasted { text } => if text.trim().is_empty() { s.tell("No hay texto que pegar: copia antes un Markdown.") } else { s.pasted = text; s.apply(.Load { path: UNTITLED }) }
-        .New => { s.pasted = ""; s.arrive = 0.0; s.anchor = ""; s.load = .Some(UNTITLED); if !s.editing { s.bare = s.path.is_empty(); s.edit(true) } }
+        .New => { s.pasted = ""; s.seek(UNTITLED); if !s.editing { s.bare = s.path.is_empty(); s.edit(true) } }
         .Edit => if !s.path.is_empty() {
             if s.frozen { s.tell("Este archivo no está en UTF-8: aquí solo se puede leer.") } else { s.edit(!s.editing) }
         }
         .Typed { text } => { s.source = text; s.version += 1; s.dirty = s.source != s.saved; s.titles = title_lines(s.source); s.unread = true }
         .Save => if s.dirty || s.path == UNTITLED { s.write = true }
         .Quit => s.quit = true
-        .Close => { s.clear(); s.path = ""; s.tour = false; s.folder = ""; s.files = []; s.closed = []; s.leaves = []; s.history = []; s.born = s.now; s.lively = s.now; s.show_source(""); if s.editing { s.edit(false) } }
+        .Close => if !s.close_one() { s.clear(); s.tabs = []; s.tabs_y = 0.0; s.shelf = 0.0; s.shelf_goal = 0.0; s.shelf_glide = .None; s.gone = .None; s.path = ""; s.tour = false; s.folder = ""; s.files = []; s.closed = []; s.leaves = []; s.history = []; s.born = s.now; s.lively = s.now; s.show_source(""); if s.editing { s.edit(false) } }
         .Back => if !s.history.is_empty() {
             let (path, y) = s.history.pop() ?? ("", 0.0)
+            s.visit(path)
+            if s.seat != .Same { return }
             s.arrive = y
-            s.anchor = ""
-            s.load = .Some(path)
         }
         .Wheel { dy, precise } => { let y = s.scroll + dy; s.move_to(y, !precise) }
         .By { dy } => { let y = s.scroll + dy; s.move_to(y, true) }
@@ -508,9 +553,11 @@ fn State.follow(mut s: State, link: str) {
     match target(link, s.path) {
         .Heading { slug: to } => if !s.jump(to) { s.tell("Ese título no está en el documento.") }
         .File { path, slug: to } => {
+            if s.tab_of(path) is .Some(id) { if id != s.tab { s.select(id); s.anchor = to; return } }
             if s.dirty { s.pending = .Some(.Follow { to: link.clone() }); return }
             let here = (s.path.clone(), s.scroll)
             s.history.push(here)
+            s.seat = .Same
             s.arrive = 0.0
             s.anchor = to
             s.load = .Some(path)
@@ -544,7 +591,7 @@ fn State.clear(mut s: State) {
 pub fn State.show_source(mut s: State, raw: str) {
     s.bom = raw.starts_with("\u{feff}")
     s.crlf = raw.contains("\r\n")
-    s.source = (if s.bom { raw[3..raw.len()].clone() } else { raw.clone() }).replace("\r\n", "\n").replace("\r", "\n")
+    s.source = unified(raw)
     s.saved = s.source.clone()
     s.version += 1
     s.titles = title_lines(s.source)
@@ -552,6 +599,16 @@ pub fn State.show_source(mut s: State, raw: str) {
     s.unread = false
     s.frozen = false
     s.fill = s.editing
+}
+
+/// Sin marca al principio y con saltos «\n».
+fn unified(raw: str) -> str { (if raw.starts_with("\u{feff}") { raw[3..raw.len()].clone() } else { raw.clone() }).replace("\r\n", "\n").replace("\r", "\n") }
+
+/// Los cambios que ya tenía un documento al que se vuelve.
+pub fn State.resume(mut s: State, text: str) {
+    s.source = text.clone()
+    s.dirty = s.source != s.saved
+    s.titles = title_lines(s.source)
 }
 
 /// Lo que se escribe en el disco, con los saltos de línea que tenía.
@@ -648,8 +705,9 @@ pub fn State.remember(mut s: State, path: str) {
     s.save = true
 }
 
-/// Pone un documento recién leído.
+/// Pone un documento recién leído, donde diga `seat`.
 pub fn State.show(mut s: State, path: str, move doc: Doc, move pics: Vec<Loaded>) {
+    s.sit()
     s.clear()
     s.path = path.clone()
     s.tour = false

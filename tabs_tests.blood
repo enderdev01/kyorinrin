@@ -1,0 +1,187 @@
+namespace kyorinrin
+
+// Varios documentos abiertos a la vez, sin ventana.
+
+/// Lo que hace la ventana con lo que se pidió, con el nombre de cada archivo como contenido.
+fn arrive_at(mut s: State) needs { ui.engine.HostTextProbe } {
+    let .Some(path) = s.load.take() else { return }
+    let held: Option<u64> = if s.seat is .Of { id } { s.index(id) } else { .None }
+    if held is .Some(i) { if s.tabs[i].held {
+        let (base, text, tour) = (s.tabs[i].base.clone(), s.tabs[i].text.clone(), s.tabs[i].tour)
+        s.show(path, read(text), [])
+        s.show_source(base)
+        s.resume(text)
+        s.tour = tour
+        s.settle(0)
+        return
+    } }
+    let text = if path == UNTITLED { s.pasted.clone() } else { "# ${file_name(path)}\n" }
+    s.show(path, read(text), [])
+    s.show_source(text)
+    s.settle(0)
+}
+
+fn go(mut s: State, move m: Msg) needs { ui.engine.HostTextProbe } { s.apply(move m); arrive_at(mut s); s.settle(0) }
+
+fn names(s: State) -> str { std.text.join([if s.tabs[i].id == s.tab { "[${s.title(i)}]" } else { s.title(i) } for i in 0..s.tabs.len()], " ") }
+
+fn is(what: str, s: State, want: str) needs { std.test.Asserts } { std.r#test.assert_eq(what, names(s), want) }
+
+fn three(still: bool) -> State needs { ui.engine.HostTextProbe } {
+    let s = State { look: Scheme.new(true), still }
+    for p in ["/n/a.md", "/n/b.md", "/n/c.md"] { go(mut s, .Load { path: p.clone() }) }
+    s
+}
+
+/// Una fila con su cruz a la derecha no es un botón descentrado.
+fn row_flaws(s: State, name: str) -> Vec<str> { [f.clone() for f in flaws(s, name) if !f.contains("pill_pad_asymmetry")] }
+
+test "cada documento se abre aparte, y el que ya estaba no se repite" {
+    provide { HalfText } {
+        let s = State { look: Scheme.new(true), still: true }
+        go(mut s, .Load { path: "/n/a.md" })
+        assert s.shelf == 0.0 && s.shelf_h() == 0.0
+        go(mut s, .Load { path: "/n/b.md" })
+        assert s.shelf == 1.0
+        is("dos", s, "a.md [b.md]")
+        go(mut s, .Load { path: "/n/x/../a.md" })
+        is("repetido", s, "[a.md] b.md")
+        go(mut s, .Cycle { down: false })
+        is("da la vuelta", s, "a.md [b.md]")
+        // Recorrer una carpeta ocupa el mismo sitio, salvo que ya esté abierto.
+        go(mut s, .Visit { path: "/n/c.md" })
+        is("carpeta", s, "a.md [c.md]")
+        go(mut s, .Visit { path: "/n/a.md" })
+        is("ya abierto", s, "[a.md] c.md")
+        go(mut s, .Follow { to: "c.md#nada" })
+        is("enlace a uno abierto", s, "a.md [c.md]")
+        go(mut s, .Load { path: "/otra/a.md" })
+        is("mismo nombre", s, "n/a.md c.md [otra/a.md]")
+        go(mut s, .Pasted { text: "\n\n## Mis *ideas*\nx" })
+        is("pegado", s, "n/a.md c.md otra/a.md [Mis *ideas*]")
+        // Una hoja en blanco cede su sitio.
+        go(mut s, .New)
+        go(mut s, .Load { path: "/n/d.md" })
+        is("en blanco", s, "n/a.md c.md otra/a.md Mis *ideas* [d.md]")
+    }
+}
+
+test "cambiar de documento no pierde nada" {
+    provide { HalfText } {
+        let s = three(true)
+        go(mut s, .Typed { text: "# cambiado" })
+        s.history.push(("/n/antes.md", 5.0))
+        go(mut s, .Pick { id: s.tabs[0].id })
+        assert !s.dirty && s.pending.is_none() && s.history.is_empty() && s.at_risk() && !s.unsafe_text()
+        std.r#test.assert_eq("otro", s.source, "# a.md\n")
+        go(mut s, .Pasted { text: "pegado" })
+        let kept = undraft(s.drafts())
+        std.r#test.assert_eq("copias", std.text.join(["${d.0}=${d.2}" for d in kept], " "), "/n/c.md=# cambiado $UNTITLED=pegado")
+        std.r#test.assert_eq("disco", kept[0].1, "# c.md\n")
+        // Una copia cortada conserva lo que está entero.
+        let whole = s.drafts()
+        std.r#test.assert_eq("cortada", undraft(whole[0..whole.len() - 1]).len(), 1)
+        go(mut s, .Pick { id: s.tabs[2].id })
+        assert s.dirty && s.source == "# cambiado" && s.saved == "# c.md\n" && s.history.len() == 1
+        // Cerrar uno con cambios lo enseña antes de preguntar.
+        go(mut s, .Pick { id: s.tabs[0].id })
+        go(mut s, .Shut { id: s.tabs[2].id })
+        assert s.leaving && s.path == "/n/c.md" && s.tabs.len() == 4
+        s.apply(.Close)
+        assert s.pending.is_some() && s.tabs.len() == 4
+    }
+}
+
+test "cerrar enseña el que ocupa su sitio, y al quedar uno la lista se va" {
+    provide { HalfText } {
+        let s = three(true)
+        go(mut s, .Pick { id: s.tabs[1].id })
+        go(mut s, .Close)
+        is("el de en medio", s, "a.md [c.md]")
+        go(mut s, .Shut { id: s.tabs[0].id })
+        is("el otro", s, "[c.md]")
+        assert s.shelf == 0.0
+        go(mut s, .Close)
+        assert s.path.is_empty() && s.tabs.is_empty()
+        // Uno que ya no existe en el disco se quita, y se prueba con los demás.
+        let t = three(true)
+        t.apply(.Close)
+        std.r#test.assert_eq("siguiente", t.load.take() ?? "", "/n/b.md")
+        t.missed()
+        std.r#test.assert_eq("el que queda", t.load.take() ?? "", "/n/a.md")
+        t.missed()
+        assert t.path.is_empty() && t.tabs.is_empty()
+        // El que falla al abrirse de nuevas no toca la lista.
+        let u = three(true)
+        u.apply(.Load { path: "/n/no.md" })
+        u.load = .None
+        u.missed()
+        is("igual", u, "a.md b.md [c.md]")
+    }
+}
+
+test "la fila cerrada sale por la izquierda, y se puede cerrar otra a mitad" {
+    provide { HalfText } {
+        let s = three(false)
+        s.now += LEAVE
+        s.apply(.Tick)
+        assert s.shelf == 1.0 && !s.shelving()
+        let full = s.shelf_h()
+        go(mut s, .Shut { id: s.tabs[0].id })
+        std.r#test.assert_eq("aún sin moverse", s.shelf_h(), full)
+        s.now += LEAVE / 3
+        s.apply(.Tick)
+        let (wide, tall) = s.gone_size()
+        assert wide < 0.7 && tall > 0.9
+        for size in [(1120.0f32, 780.0f32), (720.0f32, 460.0f32)] { s.w = size.0; s.h = size.1; let found = row_flaws(s, "saliendo"); std.r#test.assert_eq("defectos: ${std.text.join(found, "; ")}", found.len(), 0) }
+        s.w = 1120.0
+        s.h = 780.0
+        // La penúltima: se va la lista entera.
+        go(mut s, .Shut { id: s.tabs[0].id })
+        s.now += LEAVE / 3
+        s.apply(.Tick)
+        assert s.shelf > 0.0 && s.shelf < 1.0
+        s.now += LEAVE
+        s.apply(.Tick)
+        assert s.shelf == 0.0 && s.gone.is_none() && !s.shelving()
+    }
+}
+
+test "la lista cabe con muchos documentos, y se maneja con el ratón y el teclado" {
+    provide { HalfText } {
+        let all: Vec<str> = []
+        for dark in [true, false] { for size in [(1120.0f32, 780.0f32), (720.0f32, 460.0f32)] { for folder in [false, true] {
+            let s = State { look: Scheme.new(dark), w: size.0, h: size.1, still: true }
+            if folder { s.enter("/n", ["a.md", "b.md", "guías/c.md"]) }
+            for p in ["/n/a.md", "/n/un nombre larguísimo que no cabe de ninguna manera.md", "/n/README.md", "/otra carpeta de nombre largo/README.md", "/n/e.md", "/n/f.md", "/n/g.md", "/n/h.md", "/n/i.md", "/n/j.md"] { go(mut s, .Load { path: p.clone() }) }
+            go(mut s, .Typed { text: "# x" })
+            all.append_move(row_flaws(s, "lista $folder"))
+            // El que se ve está a la vista, y la barra no se sale de la ventana.
+            assert s.tabs_y > 0.0 && s.shelf_h() + s.caption_h() + s.list_h() + s.list_used() <= s.h + 0.5
+            s.offer = .Some(Offer { version: "10.20.30", size: 1 })
+            s.renewal = .Found
+            all.append_move(row_flaws(s, "lista y novedad $folder"))
+        } } }
+        std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
+
+        let s = three(true)
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let top = nav_top() + 134.0 + (if std.os.windows() { 34.0f32 } else { 0.0 }) + 16.0 + SHELF_HEAD
+        for hit in [(60.0f32, top + 14.0, "[a.md] b.md c.md"), (SIDEBAR - 26.0, top + LEAF + 14.0, "[a.md] c.md")] {
+            let (x, y) = (hit.0, hit.1)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Move { x, y }, draw, take)
+            w.input_with(mut s, .Down { x, y }, draw, take)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Up { x, y }, draw, take)
+            arrive_at(mut s)
+            is("clic", s, hit.2)
+        }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Tab, mods: if std.os.windows() { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } } }, draw, take)
+        arrive_at(mut s)
+        is("teclado", s, "a.md [c.md]")
+    }
+}
