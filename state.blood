@@ -87,6 +87,8 @@ pub enum Msg {
     Dismiss
     /// El botón de la versión nueva.
     Renew
+    /// Que la mascota se vaya: el botón se queda en la barra lateral.
+    Shoo
     Offered { offer: Option<Offer>, again: bool }
     Fetching { share: f32 }
     Fetched { problem: Option<str> }
@@ -210,6 +212,11 @@ pub struct State {
     offer: Option<Offer> = .None
     renewal: Renewal = .None
     loaded: f32 = 0.0
+    /// Desde cuándo se asoma la mascota y con qué versión se le dijo que no.
+    peek_at: u64 = 0
+    shooed: str = ""
+    /// La ventana ocupa toda la pantalla.
+    full: bool = false
     looking: bool = false
     looked: u64 = 0
     /// Recién abierta: nadie ha tocado nada.
@@ -448,6 +455,7 @@ pub fn State.apply(mut s: State, move msg: Msg) {
         .Hold { on } => { s.held = on; if !on && s.due { s.due = false; s.notices += 1 } }
         .Dismiss => s.dismiss()
         .Renew => s.renew()
+        .Shoo => s.shoo()
         .Offered { offer, again } => { s.offered(offer, again); let y = s.tree_y; s.climb(y) }
         .Fetching { share } => { s.loaded = share; if share >= 1.0 { s.renewal = .Checking } }
         .Fetched { problem } => s.fetched(problem)

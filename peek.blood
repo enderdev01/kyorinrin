@@ -1,0 +1,62 @@
+namespace kyorinrin
+
+// Hay versión nueva mientras se lee: la mascota se asoma y lo cuenta. En una ventana, desde abajo en la esquina;
+// a pantalla completa, por el borde derecho.
+
+const PEEK_W: f32 = 140.0
+const PEEK_H: f32 = 88.0
+/// El dibujo entero: por el lado no hay borde que le tape el cuerpo.
+const PEEK_WHOLE: f32 = 190.0
+/// Por el lado se le ve hasta el segundo ojo.
+const PEEK_SIDE: f32 = 104.0
+const BUBBLE_W: f32 = 212.0
+const BUBBLE_H: f32 = NEWS + 4.0
+/// El bigote sale 12 de su dibujo: que no pise el botón.
+const WHISKER: f32 = 16.0
+
+/// En el inicio ya está la mascota, con el botón debajo.
+pub fn State.peeking(s: State) -> bool { let .Some(o) = s.offer else { return false }; s.news() && !s.path.is_empty() && s.shooed != o.version }
+
+/// Lo que se queda en la barra lateral después de decirle que se vaya.
+pub fn State.news_aside(s: State) -> bool { s.news() && !s.peeking() }
+
+/// Un rato se mueve; luego se queda quieta y no gasta.
+pub fn State.peek_moves(s: State) -> bool { s.peeking() && s.focused && !s.still && s.now < s.peek_at + LIVELY }
+
+fn State.shoo(mut s: State) { if s.offer is .Some(o) { s.shooed = o.version.clone() } }
+
+fn peek(mut v: ui.View<Msg>, s: State) {
+    let on = std.num.clamp(v.spring("asoma", if s.peeking() { 1.0 } else { 0.0 }, motion.SETTLE), 0.0, 1.0)
+    if on < 0.01 || s.path.is_empty() { return }
+    let wide = BUBBLE_W + WHISKER + (if s.full { PEEK_SIDE } else { PEEK_W })
+    // Todo entra de una pieza, recortado por el borde de la ventana.
+    let (x, y, w, h) = if s.full { (s.w - wide * on, std.f32.floor((s.h - PEEK_WHOLE) / 2.0), wide * on, PEEK_WHOLE) } else { (s.w - wide, s.h - PEEK_H * on, wide, PEEK_H * on) }
+    let clip = v.style(ui.Style { clip_children: true, overlay: true, blocks_input: false })
+    v.stack("asomada", placed(x, y, s.w, s.h)) { mut v => v.col("ventana", ui.Box { style: clip, ..fixed(w, h) }) { mut v => v.row("dentro", fixed(wide, if s.full { PEEK_WHOLE } else { PEEK_H })) { mut v =>
+        bubble(mut v, s)
+        v.spacer("bigote", .Fixed { pt: WHISKER }, .Fixed { pt: 1.0 })
+        let up: f32 = (v.now_ns - std.num.min(s.peek_at, v.now_ns)).to_f32() / 1000000000.0
+        // Ya desenrollada: aquí solo se le ve la cabeza.
+        v.stack("mascota", fixed(PEEK_W, PEEK_WHOLE)) { mut v => creature(mut v, s, PEEK_W, 4.0 + (if s.still { 0.0 } else { up }), if s.still { 1.0 } else { liveliness(up) }) }
+    } } }
+}
+
+fn bubble(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let style = v.style(ui.Style { radius: 13.0, bg: .Some(l.card), border_w: 1.0, border: .Some(over(l.hairline, l.text, 0.08)) })
+    v.stack("globo", ui.Box { style, ..fixed(BUBBLE_W, BUBBLE_H) }) { mut v =>
+        v.stack("aviso", placed(8.0, 8.0, BUBBLE_W, BUBBLE_H)) { mut v => news(mut v, s, BUBBLE_W - 16.0) }
+        // Mientras trabaja, ahí va el porcentaje.
+        if !s.renewing() { v.stack("fuera", placed(BUBBLE_W - 32.0, 3.0, BUBBLE_W, BUBBLE_H)) { mut v =>
+            let quiet = v.style(ui.Style { radius: 7.0, hover_bg: .Some(over(l.card, l.text, 0.1)), pressed_bg: .Some(over(l.card, l.text, 0.16)) })
+            v.row("cerrar", ui.Box { style: quiet, align: .Center, justify: .Center, ..fixed(28.0, 28.0) }) { mut v =>
+                v.on_click(.Shoo)
+                icon(mut v, "i", "xmark", 9.5, l.muted)
+                spoken(mut v, "Ahora no")
+            }
+        } }
+    }
+}
+
+/// Cuánto se mueve la mascota, de 0 a 1, `up` segundos después de despertar: arranca y se para sin saltos.
+fn liveliness(up: f32) -> f32 { ease_both(std.num.clamp(up, 0.0, 1.0)) * ease_both(std.num.clamp((LIVELY.to_f32() / 1000000000.0 - 0.1 - up) / 1.5, 0.0, 1.0)) }

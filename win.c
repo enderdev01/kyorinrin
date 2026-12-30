@@ -204,6 +204,15 @@ int32_t kyorinrin_still(void) {
     return !moves;
 }
 
+// Maximizada también cuenta: no queda sitio alrededor.
+int32_t kyorinrin_full(void) {
+    if (!window) return 0;
+    RECT r;
+    MONITORINFO m = { .cbSize = sizeof m };
+    if (IsZoomed(window)) return 1;
+    return GetWindowRect(window, &r) && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m) && EqualRect(&r, &m.rcMonitor);
+}
+
 // ---- Guardar
 
 static wchar_t *wide(const uint8_t *bytes, size_t len) {

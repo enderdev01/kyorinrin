@@ -271,6 +271,7 @@ fn State.look_for_update(mut s: State) {
 fn State.offered(mut s: State, offer: Option<Offer>, again: bool) {
     s.looking = false
     if offer.is_none() || s.renewing() || s.renewal == Renewal.Ready { return }
+    if s.renewal == Renewal.None { s.peek_at = s.now }
     s.offer = offer.clone()
     s.renewal = .Found
     // Recién abierta y sin nada entre manos, se actualiza sola.
@@ -299,6 +300,7 @@ fn State.renew(mut s: State) {
 fn State.fetched(mut s: State, problem: Option<str>) {
     if problem is .Some(why) { s.renew_failed(why); return }
     s.renewal = .Ready
+    s.peek_at = s.now
     // Si mientras tanto se empezó a hacer algo, espera al botón.
     if s.opening && s.path.is_empty() { s.renew() }
 }

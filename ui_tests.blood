@@ -61,7 +61,10 @@ test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
             for path in ["", "/notas/uno.md"] { for renewal in [Renewal.Found, Renewal.Loading, Renewal.Checking, Renewal.Ready, Renewal.Leaving, Renewal.Failed] {
                 s.path = path.clone()
                 s.renewal = renewal
-                all.append_move(flaws(s, "novedad $renewal $path"))
+                for full in [false, true] { s.full = full; all.append_move(flaws(s, "novedad $renewal $path $full")) }
+                s.shooed = "10.20.30"
+                all.append_move(flaws(s, "novedad en la barra $renewal $path"))
+                s.shooed = ""
             } }
         } }
         std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
@@ -421,5 +424,28 @@ test "la bienvenida se lee entera" {
             let s = opened(true, size.0, size.1, tour())
             std.r#test.assert_eq("defectos: ${std.text.join(flaws(s, "bienvenida"), "; ")}", flaws(s, "bienvenida").len(), 0)
         }
+    }
+}
+
+test "la mascota se asoma con una versión nueva, y se va si se le pide" {
+    provide { HalfText } {
+        let s = opened(true, 1120.0, 780.0, TALL)
+        s.still = false
+        s.now = 5000000000
+        assert !s.peeking()
+        s.offered(.Some(Offer { version: "9.0.0", size: 1 }), false)
+        assert s.peeking() && s.peek_moves() && !s.news_aside()
+        s.now += LIVELY
+        assert s.peeking() && !s.peek_moves()
+        s.apply(.Shoo)
+        assert !s.peeking() && s.news_aside()
+        // Buscar otra vez la misma no la trae de vuelta; una más nueva, sí.
+        s.offered(.Some(Offer { version: "9.0.0", size: 1 }), false)
+        assert !s.peeking()
+        s.offered(.Some(Offer { version: "9.0.1", size: 1 }), false)
+        assert s.peeking()
+        // En el inicio ya está la mascota grande.
+        s.apply(.Close)
+        assert !s.peeking() && s.news()
     }
 }

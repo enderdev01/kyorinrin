@@ -111,6 +111,7 @@ int32_t kyorinrin_open(const uint8_t *url, size_t len) {
 
 int32_t kyorinrin_dark(void) { return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"]; }
 int32_t kyorinrin_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+int32_t kyorinrin_full(void) { return (window.styleMask & NSWindowStyleMaskFullScreen) != 0; }
 
 // ---- Guardar
 

@@ -17,6 +17,8 @@ pub extern service Native {
     fn open(url: [u8]) -> i32 = "kyorinrin_open";
     fn dark() -> i32 = "kyorinrin_dark";
     fn still() -> i32 = "kyorinrin_still";
+    /// La ventana ocupa toda la pantalla.
+    fn full() -> i32 = "kyorinrin_full";
     /// Pregunta dónde guardar un documento nuevo.
     fn name(mut out: [u8]) -> i32 = "kyorinrin_name";
     /// Cambia el contenido de un archivo de una vez, sin perder sus permisos ni romper un enlace simbólico.
@@ -124,6 +126,7 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
             s.look_for_update()
         }
         loop { match move mail.try_recv() { .Ok(news) => { s.apply(move news); changed = true }, .Err(_) => break } }
+        if host != 0 { let full = Native.full() != 0; if full != s.full { s.full = full; changed = true } }
         let jobs = std.mem.take(mut s.jobs)
         for job in move jobs { let _ = todo.try_send(move job); changed = true }
         if s.blame {
@@ -206,6 +209,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
     if s.glide.is_some() { sh.every("vida", std.time.millis(16), .Tick) }
     // La mascota llega a 60 por segundo, respira a 30 y luego descansa.
     else if s.path.is_empty() && s.focused && !s.still && s.now < s.lively + LIVELY { sh.every("vida", std.time.millis(if s.now < s.born + 1700000000 { 16 } else { 33 }), .Tick) }
+    if s.peek_moves() { sh.every("asoma", std.time.millis(33), .Tick) }
     // En el Mac un documento soltado despierta a la app; en Windows espera aquí como mucho esto. El editor también se mira así.
     if std.os.windows() || s.editing { sh.every("correo", std.time.millis(400), .Tick) }
 }

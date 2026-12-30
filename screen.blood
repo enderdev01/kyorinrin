@@ -14,6 +14,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 reader(mut v, s)
             } }
         }
+        peek(mut v, s)
         toast(mut v, s)
     }
     let cmd = ui.Mods { cmd: true }
@@ -64,7 +65,7 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         action_row(mut v, s, "editar", "pencil", "Editar", "E", "Editar este documento", .Edit)
         v.spacer("aire", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
         open_docs(mut v, s)
-        if s.news() { news(mut v, s, NAV) }
+        if s.news_aside() { news(mut v, s, NAV) }
         if !s.folder.is_empty() {
             v.row("vistas", ui.Box { gap: 4.0, ..fixed(NAV, 36.0) }) { mut v =>
                 view_button(mut v, s, "archivos", "Archivos", !s.outline, .Outline { on: false })
@@ -177,9 +178,8 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     let w: f32 = 420.0
     let age: f32 = if s.still { 4.0 } else { (v.now_ns - std.num.min(s.born, v.now_ns)).to_f32() / 1000000000.0 }
-    // Cuánto se mueve la mascota, de 0 a 1: arranca y se para sin saltos.
     let up: f32 = (v.now_ns - std.num.min(s.lively, v.now_ns)).to_f32() / 1000000000.0
-    let life = if s.still { 1.0f32 } else { ease_both(std.num.clamp(up, 0.0, 1.0)) * ease_both(std.num.clamp((LIVELY.to_f32() / 1000000000.0 - 0.1 - up) / 1.5, 0.0, 1.0)) }
+    let life = if s.still { 1.0f32 } else { liveliness(up) }
     let title = v.style(ui.Style { font: ui.Font { align: CENTER, ..font(24.0, SEMIBOLD) }, color: .Some(l.text) })
     v.col("inicio", ui.Box { w: .Fixed { pt: s.pane() }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         write(mut v, "Kyorinrin", s.pane() / 2.0, s.h - 32.0, 150.0, 12.0, SEMIBOLD, l.muted, CENTER)
@@ -434,8 +434,8 @@ fn toast(mut v: ui.View<Msg>, s: State) {
     // La tinta va hacia el fondo, no hacia transparente: así no se borra antes que la caja.
     let ink = over(l.surface, l.on_action, on)
     let style = v.style(ui.Style { overlay: true, blocks_input: false, radius: 9.0, bg: .Some(ui.Color.with_alpha(l.action, on)), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: (if l.dark { 0.5 } else { 0.18 }) * on })
-    // En el inicio, por encima de la firma.
-    v.stack("aviso", placed(x, s.h - (if s.path.is_empty() { 78.0f32 } else { 58.0 }) + 8.0 * (1.0 - on), s.w, s.h)) { mut v =>
+    // En el inicio, por encima de la firma; con la mascota asomada, por encima de ella.
+    v.stack("aviso", placed(x, s.h - (if s.path.is_empty() { 78.0f32 } else if s.peeking() && !s.full { 58.0 + PEEK_H } else { 58.0 }) + 8.0 * (1.0 - on), s.w, s.h)) { mut v =>
         v.row("caja", ui.Box { style, align: .Center, justify: .Center, gap: 8.0, ..fixed(w, 34.0) }) { mut v =>
             if s.telling { v.on_input { move e => match e.kind {
                 .Move => if s.held { .Pass } else { .Send(.Hold { on: true }) }

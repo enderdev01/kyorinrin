@@ -112,7 +112,7 @@ pub fn State.list_h(s: State) -> f32 {
 
 /// Lo que ocupa en la barra lateral todo lo demás, sin los documentos abiertos.
 fn State.list_used(s: State) -> f32 {
-    (if std.os.windows() { 18.0f32 + 34.0 } else { 52.0 }) + 134.0 + 16.0 + 40.0 + 14.0 + 24.0 + (if s.folder.is_empty() { 0.0f32 } else { 38.0 }) + (if s.news() { NEWS + 2.0 } else { 0.0 })
+    (if std.os.windows() { 18.0f32 + 34.0 } else { 52.0 }) + 134.0 + 16.0 + 40.0 + 14.0 + 24.0 + (if s.folder.is_empty() { 0.0f32 } else { 38.0 }) + (if s.news_aside() { NEWS + 2.0 } else { 0.0 })
 }
 
 fn State.climb(mut s: State, y: f32) { s.tree_y = std.num.clamp(y, 0.0, std.num.max(s.leaves.len().to_f32() * LEAF - s.list_h(), 0.0)) }

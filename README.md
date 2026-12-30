@@ -40,7 +40,7 @@ Tu archivo solo cambia cuando pulsas `⌘S`. Mientras tanto se guarda una copia 
 
 ## Actualizaciones
 
-Cuando hay una versión nueva sale un botón; al pulsarlo se descarga, se comprueba su firma y la app se cambia sola. Si la hay al abrir y todavía no has tocado nada, se actualiza sin preguntar. Lo que no hayas guardado sigue ahí después.
+Cuando hay una versión nueva, la mascota se asoma en una esquina (por un lado, a pantalla completa) con un botón; al pulsarlo se descarga, se comprueba su firma y la app se cambia sola. Si la hay al abrir y todavía no has tocado nada, se actualiza sin preguntar. Lo que no hayas guardado sigue ahí después.
 
 Es lo único para lo que se conecta: a GitHub, a buscar versiones y descargarlas. No envía nada de tus documentos ni de ti; GitHub ve tu dirección IP, como en cualquier descarga.
 
