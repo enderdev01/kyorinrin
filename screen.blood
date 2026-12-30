@@ -240,10 +240,12 @@ fn header(mut v: ui.View<Msg>, s: State) {
     let l = s.look
     let back = !s.history.is_empty()
     let left = std.num.max(s.left(), 48.0)
-    v.row("cabecera", ui.Box { align: .Center, pad: ui.Insets { left: left - 40.0, top: 0.0, right: 24.0, bottom: 0.0 }, ..fixed(s.pane(), HEADER) }) { mut v =>
+    // En Windows, los botones de la ventana ocupan esa esquina.
+    let right: f32 = if std.os.windows() { 152.0 } else { 24.0 }
+    v.row("cabecera", ui.Box { align: .Center, pad: ui.Insets { left: left - 40.0, top: 0.0, right, bottom: 0.0 }, ..fixed(s.pane(), HEADER) }) { mut v =>
         if s.part > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, HEADER), fill: l.hairline }) }
         // La carpeta va delante si cabe; el nombre, siempre.
-        let room = s.pane() - left - 96.0
+        let room = s.pane() - left - 72.0 - right
         let crumbs = s.crumbs()
         write(mut v, if v.measure_text(crumbs, font(12.0, REGULAR)) <= room { crumbs } else { s.name() }, left, 16.5, room, 12.0, REGULAR, l.muted, LEFT)
         if s.scroll > 0.5 || s.part > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEADER - 1.0, s.pane(), 1.0), fill: l.hairline }) }
