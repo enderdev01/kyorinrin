@@ -5,7 +5,7 @@ namespace kyorinrin
 pub const NAME: str = "Kyorinrin"
 pub const APP_ID: str = "dev.onilabs.kyorinrin"
 /// La misma que en `package.blood`.
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.2.0"
 
 /// Hace de ruta para lo que se pegó o se escribe desde cero: todavía no es un archivo.
 pub const UNTITLED: str = "Sin título"
