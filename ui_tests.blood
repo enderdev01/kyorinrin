@@ -42,6 +42,13 @@ test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
             all.append_move(flaws(s, "final"))
             s.path = ""
             all.append_move(flaws(s, "inicio"))
+            s.offer = .Some(Offer { version: "10.20.30", size: 1 })
+            s.loaded = 0.6
+            for path in ["", "/notas/uno.md"] { for renewal in [Renewal.Found, Renewal.Loading, Renewal.Checking, Renewal.Ready, Renewal.Leaving, Renewal.Failed] {
+                s.path = path.clone()
+                s.renewal = renewal
+                all.append_move(flaws(s, "novedad $renewal $path"))
+            } }
         } }
         std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
     }

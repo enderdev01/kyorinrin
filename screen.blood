@@ -61,6 +61,7 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         action_row(mut v, s, "pegar", "doc.on.clipboard", "Pegar", "V", "Pegar un Markdown copiado", .Paste)
         action_row(mut v, s, "editar", "pencil", "Editar", "E", "Editar este documento", .Edit)
         v.spacer("aire", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
+        if s.news() { news(mut v, s, NAV) }
         if !s.folder.is_empty() {
             v.row("vistas", ui.Box { gap: 4.0, ..fixed(NAV, 36.0) }) { mut v =>
                 view_button(mut v, s, "archivos", "Archivos", !s.outline, .Outline { on: false })
@@ -188,11 +189,13 @@ fn welcome(mut v: ui.View<Msg>, s: State) {
             button(mut v, s, "nuevo", "Nuevo", false, true, .New)
             button(mut v, s, "pegar", "Pegar texto", false, true, .Paste)
         }
-        if !s.recents.is_empty() && s.h >= 560.0 {
+        if s.news() { v.spacer("aire novedad", .Fixed { pt: 1.0 }, .Fixed { pt: 22.0 }); news(mut v, s, 240.0) }
+        let used: f32 = if s.news() { 526.0 } else { 440.0 }
+        if !s.recents.is_empty() && s.h >= used + 120.0 {
             v.spacer("aire 3", .Fixed { pt: 1.0 }, .Fixed { pt: 26.0 })
             v.stack("recientes", fixed(w, 22.0)) { mut v => write(mut v, "Recientes", 12.0, 0.0, 200.0, 12.0, MEDIUM, l.muted, LEFT) }
             // En una ventana baja se enseñan menos.
-            let shown = std.num.min(s.recents.len(), ((s.h - 440.0) / 44.0).to_u64())
+            let shown = std.num.min(s.recents.len(), ((s.h - used) / 44.0).to_u64())
             for i in 0..shown {
                 let folder = s.recents[i].ends_with("/")
                 let path = s.recents[i]

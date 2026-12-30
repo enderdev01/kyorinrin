@@ -69,7 +69,7 @@ pub fn tour() -> str {
         "| `⌘+` `⌘−` | Tamaño de letra |",
         "| `⌥↓` `⌥↑` | Pasar de documento en una carpeta |",
         "",
-        "Nada de esto sale de tu equipo: Kyorinrin no se conecta a internet.",
+        "Tus documentos no salen de tu equipo: Kyorinrin solo se conecta para buscar versiones nuevas.",
         "",
     ], "\n")
     if std.os.windows() { text.replace("⌘", "Ctrl ").replace("⌥", "Alt ") } else { text }

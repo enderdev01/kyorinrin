@@ -1,0 +1,322 @@
+namespace kyorinrin
+
+// Versiones nuevas: buscarlas, descargarlas, comprobar que son de Kyorinrin y ponerlas en su sitio.
+// Es lo único de la app que se conecta a internet. Solo pide archivos públicos de su página; los documentos no salen de aquí.
+
+const PAGE: str = "https://github.com/enderdev01/kyorinrin/releases"
+/// Cada cuánto se busca, al volver a la ventana, en nanosegundos: seis horas.
+const LOOK_EVERY: u64 = 21600000000000
+/// La carpeta de trabajo, junto a la app: así cambiar una por otra es solo renombrar.
+const STAGE: str = ".kyorinrin-actualizacion"
+
+/// De dónde salen las versiones y cómo se reconocen.
+pub struct Feed {
+    /// Lista de versiones, como la da GitHub, y la carpeta donde están sus archivos.
+    list: str, files: str,
+    /// Lo único que `curl` puede usar.
+    proto: str,
+    curl: str,
+    /// La app que se cambia. Vacía si no se puede: abierta desde el `.dmg` o movida por macOS a otro sitio.
+    app: str,
+    /// Lo que macOS exige a la firma de la nueva. En Windows la clave está en `win.c`.
+    seal: str,
+}
+
+pub struct Offer { version: str, size: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Renewal { None, Found, Loading, Checking, Ready, Leaving, Failed }
+
+pub fn Feed.new(own: str, system_root: str) -> Feed {
+    Feed {
+        list: "https://api.github.com/repos/enderdev01/kyorinrin/releases?per_page=10",
+        files: "$PAGE/download",
+        proto: "=https",
+        curl: if std.os.windows() { "$system_root\\System32\\curl.exe" } else { "/usr/bin/curl" },
+        app: replaceable(own),
+        seal: "identifier \"$APP_ID\" and certificate leaf = H\"7B1539573B63F7889C80C39015B5C9483BD3E4A1\"",
+    }
+}
+
+/// Lo que hay que cambiar para actualizar el programa que está en `own`: la app entera en macOS, el `.exe` en Windows.
+fn replaceable(own: str) -> str {
+    if std.os.windows() { return tidy(own) }
+    let end = own.find(".app/Contents/MacOS/") ?? 0
+    if end == 0 { return "" }
+    if under(own, "/Volumes") || own.contains("/AppTranslocation/") { return "" }
+    own[0..end + 4].clone()
+}
+
+/// El archivo de una versión para este sistema.
+fn package_name(version: str) -> str { if std.os.windows() { "$NAME-$version-windows-x64.exe" } else { "$NAME-$version-macos-arm64.zip" } }
+
+/// «1.20.3» como tres números. Cualquier otra cosa se rechaza: acaba en una dirección y en una ruta.
+fn numbers(version: str) -> Option<(u64, u64, u64)> {
+    let parts: Vec<u64> = []
+    for p in version.split(".") {
+        if p.is_empty() || p.len() > 6 { return .None }
+        let n: u64 = 0
+        for b in std.bytes.of_str(p) {
+            if b < 48u8 || b > 57u8 { return .None }
+            n = n * 10 + (b - 48u8).to_u64()
+        }
+        parts.push(n)
+    }
+    if parts.len() != 3 { return .None }
+    .Some((parts[0], parts[1], parts[2]))
+}
+
+fn newer(a: str, b: str) -> bool {
+    let .Some((a1, a2, a3)) = numbers(a) else { return false }
+    let .Some((b1, b2, b3)) = numbers(b) else { return false }
+    if a1 != b1 { a1 > b1 } else if a2 != b2 { a2 > b2 } else { a3 > b3 }
+}
+
+/// La más nueva de la lista que supera a `current` y trae archivo para este sistema.
+fn best(list: [u8], current: str) -> Option<Offer> fails { std.json.Bad } {
+    let found: Option<Offer> = .None
+    let top = current.clone()
+    let releases = std.json.Cursor.new(list)
+    while releases.next_elem()? is .Some(r) {
+        if r.bool_or("draft", false)? { continue }
+        let tag = r.field("tag_name")?.as_str()?
+        if !tag.starts_with("v") { continue }
+        let version = tag[1..tag.len()].clone()
+        if !newer(version, top) { continue }
+        let assets = r.field("assets")?
+        while assets.next_elem()? is .Some(a) {
+            if a.field("name")?.as_str()? != package_name(version) { continue }
+            found = .Some(Offer { version: version.clone(), size: a.field("size")?.as_u64()? })
+            top = version.clone()
+        }
+    }
+    found
+}
+
+/// Trae un archivo. `tell` recibe los bytes que ya llegaron. Falso si no se pudo o se cerró la app.
+fn pull(feed: Feed, url: str, file: str, seconds: u64, cancel: std.sync.Atomic<bool>, tell: |u64| -> ()) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command(feed.curl)
+    for a in ["-fsSL", "--proto", feed.proto.clone(), "--proto-redir", feed.proto.clone(), "--connect-timeout", "10", "--max-time", "$seconds", "-A", NAME, "-o", native(file), url.clone()] { cmd.args.push(a.clone()) }
+    try {
+        // Aparte de la app: en Windows, así no asoma una consola.
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { detached: true, ..std.sys.SpawnOptions.piped() })?
+        loop {
+            let ended = try { child.wait_within(100000000)? } catch { std.sys.IoError { .. } => { child.abort(); return false } }
+            if ended.is_some() { return child.wait()? == std.sys.Exit.Code { code: 0 } }
+            if cancel.load(.Relaxed) { child.abort(); return false }
+            tell(weight_of(file))
+        }
+    } catch { std.sys.IoError { .. } => return false }
+}
+
+fn weight_of(file: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(file)?.len } catch { std.sys.IoError { .. } => 0 } }
+
+fn stage(feed: Feed) -> str { std.path.join(std.path.parent(feed.app) ?? "/", STAGE) }
+
+fn fresh(feed: Feed) -> str { if std.os.windows() { "${stage(feed)}/nueva.exe" } else { "${stage(feed)}/nueva/$NAME.app" } }
+
+/// Quita lo que dejó una actualización anterior. En Windows la versión vieja no se puede borrar hasta que se cierra.
+pub fn sweep(feed: Feed) needs { std.sys.Fs } {
+    if feed.app.is_empty() { return }
+    try { std.sys.Fs.remove_tree(stage(feed))? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Qué versión nueva hay. Nada también si no hay conexión.
+pub fn look(feed: Feed, saved: str, cancel: std.sync.Atomic<bool>) -> Option<Offer> needs { std.sys.Fs, std.sys.Process } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(saved) ?? "/")?
+        let came = pull(feed, feed.list, saved, 15, cancel) { _n => () }
+        if !came { return .None }
+        let list = std.sys.Fs.read_regular_bounded(saved, 4000000)?
+        std.sys.Fs.remove(saved)?
+        best(list, VERSION)?
+    } catch { std.sys.IoError { .. } => .None, std.json.Bad { .. } => .None }
+}
+
+/// Descarga y comprueba. Devuelve qué falló; la app instalada no se toca.
+pub fn fetch(feed: Feed, offer: Offer, cancel: std.sync.Atomic<bool>, tell: |f32| -> ()) -> Option<str> needs { std.sys.Fs, std.sys.Process, Seal } {
+    let dir = stage(feed)
+    let ready = try { std.sys.Fs.remove_tree(dir)?; std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !ready { return .Some("No se puede escribir en la carpeta donde está $NAME") }
+    let name = package_name(offer.version)
+    let from = "${feed.files}/v${offer.version}/$name"
+    let file = if std.os.windows() { fresh(feed) } else { "$dir/$name" }
+    let whole = std.num.max(offer.size, 1).to_f32()
+    let came = pull(feed, from, file, 900, cancel) { n => tell(std.num.min(n.to_f32() / whole, 0.99)) }
+    if came && std.os.windows() { came = pull(feed, "$from.firma", "$dir/firma", 60, cancel) { _n => () } }
+    if !came { return .Some("No se pudo descargar. Revisa tu conexión") }
+    tell(1.0)
+    if !std.os.windows() && run("/usr/bin/ditto", ["-x", "-k", file, "$dir/nueva"]).is_none() { return .Some("La descarga llegó incompleta") }
+    if !genuine(feed, offer.version) { return .Some("La descarga no lleva la firma de $NAME y se descartó") }
+    .None
+}
+
+/// La descargada es de quien hizo esta app y es la versión que dice ser: una vieja con firma buena tampoco vale.
+fn genuine(feed: Feed, version: str) -> bool needs { std.sys.Fs, std.sys.Process, Seal } {
+    let app = fresh(feed)
+    if std.os.windows() {
+        let seal = try { std.sys.Fs.read_regular_bounded("${stage(feed)}/firma", 4096)? } catch { std.sys.IoError { .. } => return false }
+        return Seal.genuine(std.bytes.of_str(app), std.bytes.of_str(version), seal) == 1
+    }
+    run("/usr/bin/codesign", ["--verify", "--strict", "--deep", "-R=${feed.seal}", app.clone()]).is_some()
+        && (run("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "$app/Contents/Info.plist"]) ?? "").trim() == version
+}
+
+/// Pone la nueva en el sitio de la actual y la deja lista para abrirse al salir. Si algo falla, vuelve la que estaba.
+pub fn install(feed: Feed, offer: Offer) -> Option<str> needs { std.sys.Fs, std.sys.Process, Seal } {
+    // Entre la descarga y el clic pueden pasar horas.
+    if !genuine(feed, offer.version) { return .Some("La descarga cambió y se descartó") }
+    if !swap(feed.app, fresh(feed), "${stage(feed)}/vieja") { return .Some("El sistema no dejó cambiar la app") }
+    if std.os.windows() {
+        // Solo la instalada sale en Configuración con su versión.
+        if exists(std.path.join(std.path.parent(feed.app) ?? "", "instalar.ps1")) {
+            let root = std.path.parent(std.path.parent(tidy(feed.curl)) ?? "") ?? ""
+            let _ = launch("$root/System32/reg.exe", ["add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$APP_ID", "/v", "DisplayVersion", "/d", offer.version.clone(), "/f"])
+        }
+    }
+    .None
+}
+
+fn swap(app: str, next: str, old: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.rename(app, old)? } catch { std.sys.IoError { .. } => return false }
+    try { std.sys.Fs.rename(next, app)?; true } catch { std.sys.IoError { .. } => {
+        // Si ni siquiera esto se puede, la vieja sigue entera en la carpeta de trabajo.
+        try { std.sys.Fs.rename(old, app)? } catch { std.sys.IoError { .. } => () }
+        false
+    } }
+}
+
+/// Abre la app cuando esta se haya cerrado, con el documento que se leía.
+pub fn reopen(feed: Feed, path: str) -> bool needs { std.sys.Process } {
+    if std.os.windows() { return if path.is_empty() { launch(feed.app, []) } else { launch(feed.app, [path.clone()]) } }
+    launch("/bin/sh", ["-c", "while kill -0 \"$$1\" 2>/dev/null; do sleep 0.1; done; if [ -n \"$$3\" ]; then exec /usr/bin/open -a \"$$2\" \"$$3\"; else exec /usr/bin/open \"$$2\"; fi", "sh", "${std.sys.Process.pid()}", feed.app.clone(), path.clone()])
+}
+
+/// La página de versiones en el navegador, para quien no puede actualizar desde aquí.
+pub fn browse(feed: Feed) needs { std.sys.Process } {
+    if std.os.windows() { let _ = launch(feed.curl.replace("curl.exe", "rundll32.exe"), ["url.dll,FileProtocolHandler", PAGE]) }
+    else { let _ = run("/usr/bin/open", [PAGE]) }
+}
+
+/// Arranca un programa que sigue vivo cuando esta app se cierra.
+fn launch(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(native(program))
+    for a in args { cmd.args.push(a.clone()) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { detached: true, ..std.sys.SpawnOptions.piped() })?
+        match child.detach() {
+            .Ok { value: _ } => true
+            .Err { error: std.sys.IoDetachError { child: left, error: _ } } => { left.abort(); false }
+        }
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn run(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { std.sys.IoError { .. } => .None, std.sys.Nonzero { .. } => .None }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+fn under(path: str, dir: str) -> bool { path.starts_with("$dir/") }
+
+/// Una ruta como la escribe este sistema.
+fn native(path: str) -> str { if std.os.windows() { path.replace("/", "\\") } else { path.clone() } }
+
+// ---- En otro hilo, para que la ventana no espere
+
+/// Encargos. `folder` es donde la app guarda lo suyo.
+pub enum Job { Look { feed: Feed, folder: str }, Fetch { feed: Feed, offer: Offer }, Install { feed: Feed, offer: Offer }, Browse { feed: Feed } }
+
+pub fn worker(todo: std.sync.Channel<Job>, mail: std.sync.Channel<Msg>, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, Seal } {
+    loop {
+        try {
+            match todo.recv()? {
+                .Look { feed, folder } => {
+                    sweep(feed)
+                    let offer = look(feed, "$folder/versiones.json", cancel)
+                    let failed = try { std.sys.Fs.read_text("$folder/actualizacion-fallida")? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+                    let again = if offer is .Some(o) { o.version == failed } else { false }
+                    let _ = mail.try_send(.Offered { offer, again })
+                }
+                .Fetch { feed, offer } => {
+                    let problem = fetch(feed, offer, cancel) { share => { let _ = mail.try_send(.Fetching { share }) } }
+                    let _ = mail.try_send(.Fetched { problem })
+                }
+                .Install { feed, offer } => { let _ = mail.try_send(.Installed { problem: install(feed, offer) }) }
+                .Browse { feed } => browse(feed)
+            }
+        } catch { std.sync.ChannelClosed { .. } => return }
+    }
+}
+
+// ---- Lo que ve la persona
+
+/// Hay algo en marcha: se mira el correo a menudo.
+pub fn State.renewing(s: State) -> bool { s.looking || s.renewal == Renewal.Loading || s.renewal == Renewal.Checking || s.renewal == Renewal.Leaving }
+
+/// Hay versión nueva que enseñar.
+pub fn State.news(s: State) -> bool { s.renewal != Renewal.None && s.offer.is_some() }
+
+fn State.look_for_update(mut s: State) {
+    let .Some(feed) = s.feed.clone() else { return }
+    if s.renewing() || s.renewal == Renewal.Ready { return }
+    s.looked = s.now
+    s.looking = true
+    s.jobs.push(.Look { feed, folder: s.data.clone() })
+}
+
+/// `again`: esa versión ya falló al abrir. No se vuelve a intentar sola, solo con el botón.
+fn State.offered(mut s: State, offer: Option<Offer>, again: bool) {
+    s.looking = false
+    if offer.is_none() || s.renewing() || s.renewal == Renewal.Ready { return }
+    s.offer = offer.clone()
+    s.renewal = .Found
+    // Recién abierta y sin nada entre manos, se actualiza sola.
+    if s.opening && s.path.is_empty() && !again { if s.feed is .Some(f) { if !f.app.is_empty() { s.fetch_update() } } }
+}
+
+fn State.fetch_update(mut s: State) {
+    let .Some(feed) = s.feed.clone() else { return }
+    let .Some(offer) = s.offer.clone() else { return }
+    if feed.app.is_empty() { s.jobs.push(.Browse { feed }); return }
+    s.renewal = .Loading
+    s.loaded = 0.0
+    s.jobs.push(.Fetch { feed, offer })
+}
+
+/// El botón: hace lo que toque según por dónde vaya.
+fn State.renew(mut s: State) {
+    if s.renewal == Renewal.Found || s.renewal == Renewal.Failed { s.fetch_update(); return }
+    if s.renewal != Renewal.Ready { return }
+    let .Some(feed) = s.feed.clone() else { return }
+    let .Some(offer) = s.offer.clone() else { return }
+    s.renewal = .Leaving
+    s.jobs.push(.Install { feed, offer })
+}
+
+fn State.fetched(mut s: State, problem: Option<str>) {
+    if problem is .Some(why) { s.renew_failed(why); return }
+    s.renewal = .Ready
+    // Si mientras tanto se empezó a hacer algo, espera al botón.
+    if s.opening && s.path.is_empty() { s.renew() }
+}
+
+/// Ya está en su sitio: se cierra, con copia de lo que no se haya guardado, y al salir se abre la nueva.
+fn State.installed(mut s: State, problem: Option<str>) {
+    if problem is .Some(why) { s.renew_failed(why); return }
+    s.reopen = true
+    s.quit = true
+}
+
+fn State.renew_failed(mut s: State, why: str) {
+    s.renewal = .Failed
+    s.blame = s.opening
+    s.tell("$why. Sigues con la $VERSION.")
+}
+
+/// Lo que hace la persona, no el reloj ni el ratón al pasar: a partir de ahí la app no se reinicia sola.
+fn by_hand(msg: Msg) -> bool {
+    match msg { .Tick | .Resized { .. } | .Over { .. } | .Expire { .. } | .Hold { .. } | .Offered { .. } | .Fetching { .. } | .Fetched { .. } | .Installed { .. } => false, _ => true }
+}

@@ -20,7 +20,9 @@ if (Get-Process Kyorinrin -ErrorAction SilentlyContinue | Where-Object Path -eq 
 
 if ($Quitar) {
     # Solo lo que puso este instalador y lo que guarda la app, por su nombre. Una carpeta con algo más se queda.
-    foreach ($f in "$Destino\Kyorinrin.exe", "$Destino\instalar.ps1", $link, "$Datos\recientes.txt") { if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -Force } }
+    foreach ($f in "$Destino\Kyorinrin.exe", "$Destino\instalar.ps1", $link, "$Datos\recientes.txt", "$Datos\bienvenida.txt", "$Datos\actualizacion-fallida", "$Datos\versiones.json") { if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -Force } }
+    # Lo que dejó la última actualización: la versión anterior.
+    if (Test-Path -LiteralPath "$Destino\.kyorinrin-actualizacion") { Remove-Item -LiteralPath "$Destino\.kyorinrin-actualizacion" -Recurse -Force }
     foreach ($d in $Destino, $Datos) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d } }
     if (-not $SinRegistro -and (Test-Path $key)) { Remove-Item $key }
     if (-not $SinRegistro -and (Test-Path $open)) { Remove-Item $open -Recurse }

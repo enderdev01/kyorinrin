@@ -61,9 +61,13 @@ pub fn row_style(mut v: ui.View<Msg>, s: State, on: ui.Color, selected: bool, ra
 
 /// Botón de 32 puntos. `main` es la única acción principal de una pantalla.
 pub fn button(mut v: ui.View<Msg>, s: State, key: str, label: str, main: bool, enabled: bool, move msg: Msg) {
+    let w = v.measure_text(label, font(13.0, ui.FACE_MEDIUM)) + 30.0
+    sized_button(mut v, s, key, label, w, main, enabled, move msg)
+}
+
+pub fn sized_button(mut v: ui.View<Msg>, s: State, key: str, label: str, w: f32, main: bool, enabled: bool, move msg: Msg) {
     let l = s.look
     let (fill, ink) = if main { (l.action, l.on_action) } else { (l.card, l.text) }
-    let w = v.measure_text(label, font(13.0, ui.FACE_MEDIUM)) + 30.0
     let style = v.style(ui.Style {
         radius: 9.0, bg: .Some(fill),
         hover_bg: if enabled { .Some(over(fill, ink, if main { 0.1 } else { 0.06 })) } else { .None },
@@ -108,6 +112,39 @@ pub fn thread(mut v: ui.View<Msg>, s: State, at: ui.Rect, share: f32) {
     let count = std.num.max((lit / 5.0).to_u64(), 1)
     let step = (lit - at.w) / count.to_f32()
     for i in 0..count { let y = at.w / 2.0 + step * i.to_f32(); let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y + y, at.w, step + 0.2), fill: light(y / at.h * 0.9) }) }
+}
+
+/// La misma tira, tumbada: cuánto se ha descargado.
+fn meter(mut v: ui.View<Msg>, s: State, at: ui.Rect, share: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at, radius: at.h / 2.0, fill: s.look.track })
+    if share <= 0.0 { return }
+    let lit = std.num.clamp(at.w * share, at.h * 2.0, at.w)
+    // Como `thread`: dos puntas redondas y, entre ellas, tramos rectos.
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y, at.h * 2.0, at.h), radius: at.h / 2.0, fill: light(0.0) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x + lit - at.h * 2.0, at.y, at.h * 2.0, at.h), radius: at.h / 2.0, fill: light(lit / at.w * 0.9) })
+    let count = std.num.max((lit / 5.0).to_u64(), 1)
+    let step = (lit - at.h) / count.to_f32()
+    for i in 0..count { let x = at.h / 2.0 + step * i.to_f32(); let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x + x, at.y, step + 0.2, at.h), fill: light(x / at.w * 0.9) }) }
+}
+
+/// Alto del bloque de la versión nueva.
+pub const NEWS: f32 = 64.0
+
+/// Hay versión nueva: el botón y la descarga ocupan el mismo sitio, para que nada salte.
+pub fn news(mut v: ui.View<Msg>, s: State, w: f32) {
+    let .Some(offer) = s.offer else { return }
+    let l = s.look
+    let caption = match s.renewal { .Loading => "Descargando la ${offer.version}", .Checking => "Comprobando la firma", .Leaving => "Reiniciando", .Ready => "La ${offer.version} está lista", .Failed => "No se pudo actualizar", _ => "Hay una versión nueva" }
+    v.col("novedad", fixed(w, NEWS)) { mut v =>
+        v.stack("estado", fixed(w, 20.0)) { mut v =>
+            v.describe_live_polite()
+            write(mut v, caption, 10.0, 0.0, w - 58.0, 12.0, MEDIUM, if s.renewal == Renewal.Failed { l.warning } else { l.text }, LEFT)
+            if s.renewal == Renewal.Loading { write(mut v, "${(s.loaded * 100.0).to_u64()} %", w - 10.0, 0.0, 44.0, 12.0, REGULAR, l.muted, RIGHT) }
+            spoken(mut v, caption)
+        }
+        if s.renewing() && s.renewal != Renewal.Found { v.stack("descarga", fixed(w, 32.0)) { mut v => meter(mut v, s, ui.Rect.new(0.0, 13.0, w, 6.0), if s.renewal == Renewal.Loading { s.loaded } else { 1.0 }) } }
+        else { sized_button(mut v, s, "actualizar", match s.renewal { .Ready => "Reiniciar para terminar", .Failed => "Reintentar", _ => "Actualizar a ${offer.version}" }, w, false, true, .Renew) }
+    }
 }
 
 /// El kyōrinrin: un dragón de papel. La cabeza es un archivo con su `#` de título y el cuerpo, una cinta con el

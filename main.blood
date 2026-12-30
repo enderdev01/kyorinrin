@@ -3,12 +3,13 @@ namespace kyorinrin
 /// `kyorinrin [ARCHIVO]` abre la app, con ese documento si se da.
 /// `kyorinrin --capturas CARPETA ARCHIVO [--minima]` guarda imágenes de cada pantalla y sale.
 pub fn main() {
-    provide { std.sys.Host, Native, ui.WindowHost, ui.engine.HostTextProbe.Live } {
+    provide { std.sys.Host, Native, Seal, std.tasks.PoolTasks, ui.WindowHost, ui.engine.HostTextProbe.Live } {
         let args = std.os.args()
         if args.len() >= 3 && args[0] == "--capturas" {
-            window(.Some(args[2].clone()), .Some(args[1].clone()), if args.len() > 3 { (720.0, 460.0) } else { (1120.0, 780.0) })
+            window(.Some(args[2].clone()), .Some(args[1].clone()), if args.len() > 3 { (720.0, 460.0) } else { (1120.0, 780.0) }, .None)
         } else {
-            window(if args.is_empty() || args[0].starts_with("-") { .None } else { .Some(args[0].clone()) }, .None, (1120.0, 780.0))
+            let own = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
+            window(if args.is_empty() || args[0].starts_with("-") { .None } else { .Some(args[0].clone()) }, .None, (1120.0, 780.0), .Some(Feed.new(own, std.sys.Env.var("SystemRoot") ?? "C:\\Windows")))
         }
     }
 }

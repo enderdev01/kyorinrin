@@ -35,6 +35,12 @@ pub extern service Native {
     fn edit_spot(what: i32) -> f32 = "kyorinrin_edit_spot";
 }
 
+/// Aparte de `Native` porque se llama desde otro hilo.
+pub shareable extern service Seal {
+    /// Windows: 1 si `seal` firma ese archivo como esa versión.
+    fn genuine(file: [u8], version: [u8], seal: [u8]) -> i32 = "kyorinrin_genuine";
+}
+
 const MAX_FILE: u64 = 20000000
 const MAX_IMAGE: u64 = 60000000
 /// shortcut: 100 imágenes por documento; la ventana guarda 256 y las demás enseñan su nombre.
@@ -42,8 +48,8 @@ const MAX_IMAGES: u64 = 100
 
 pub struct Shots { folder: str, step: u64 = 0, dark: bool }
 
-fn window(file: Option<str>, shots: Option<str>, size: (f32, f32))
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native, ui.WindowHost, ui.engine.HostTextProbe } {
+fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<Feed>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native, Seal, ui.WindowHost, ui.engine.HostTextProbe } {
     let s = State { look: Scheme.new(Native.dark() != 0), w: size.0, h: size.1, load: file.clone() }
     s.still = shots.is_some() || Native.still() != 0
     s.born = std.sys.Clock.now()
@@ -51,6 +57,9 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32))
     s.lively = s.born
     let home = data_folder()
     if shots.is_none() { restore_saved(mut s, home) }
+    s.feed = feed.clone()
+    s.data = home.clone()
+    s.opening = feed.is_some()
     let motion: ui.MotionPref = if s.still { .Reduced } else { .Full }
     let capture = Shots { folder: if shots is .Some(folder) { folder.clone() } else { "" }, dark: s.look.dark }
     let host: u64 = 0
@@ -59,7 +68,14 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32))
     let quick = true
     let fresh = true
     let guard = Guard {}
+    let cancel = std.sync.Atomic.new(false)
+    let mail: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move mail)
+    let todo: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move todo)
     Native.setup()
+    scope {
+    let helper = fork { worker(todo, mail, cancel) }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     // La cursiva de San Francisco no se puede pedir por su nombre; la de Helvetica Neue es su pariente más cercana.
@@ -97,6 +113,16 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32))
                 changed = true
             }
             if wish is .Some(path) { s.apply(.Load { path }) }
+            s.look_for_update()
+        }
+        loop { match move mail.try_recv() { .Ok(news) => { s.apply(move news); changed = true }, .Err(_) => break } }
+        let jobs = std.mem.take(mut s.jobs)
+        for job in move jobs { let _ = todo.try_send(move job); changed = true }
+        if s.blame {
+            s.blame = false
+            // Si no se puede apuntar, solo se vuelve a intentar la próxima vez.
+            std.sys.Fs.create_dir(home) ?? ()
+            if s.offer is .Some(o) { std.sys.Fs.write_atomic("$home/actualizacion-fallida", o.version) ?? () }
         }
         if s.ask || s.ask_folder {
             let folder = s.ask_folder
@@ -143,6 +169,12 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32))
         if changed { r.invalidate_all(); r.wake_now() }
         if shots.is_some() { photograph(mut r, mut s, mut capture) }
     }
+    cancel.store(true, .Relaxed)
+    std.sync.Channel.close(todo)
+    std.tasks.Task.join_ok(move helper)
+    }
+    // Lo que no estaba guardado ya tiene su copia: la nueva lo recupera.
+    if s.reopen { if feed is .Some(f) { let _ = reopen(f, if s.unsafe_text() || s.tour || s.path == UNTITLED { "" } else { s.path }) } }
 }
 
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref, size: (f32, f32)) {
@@ -153,6 +185,7 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
     sh.on_change { info => .Resized { w: info.w, h: info.h, focused: info.focused } }
     sh.on_close(.Quit)
     if s.slide.is_some() { sh.every("editor", std.time.millis(8), .Tick) }
+    if s.renewing() { sh.every("novedad", std.time.millis(if s.looking { 200 } else { 60 }), .Tick) }
     if s.unread { sh.every("escribe", std.time.millis(30), .Tick) }
     // Un aviso que puso la ventana todavía no tiene cuenta atrás.
     if s.notices != s.told { sh.every("aviso", std.time.millis(1), .Tick) }

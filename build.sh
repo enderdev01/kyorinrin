@@ -40,5 +40,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+# La app solo acepta actualizaciones con esta firma: la huella es la de `renew.blood`.
+# Sin ese certificado va con firma temporal: funciona, pero no sirve para repartir.
+seal=$(awk -F'H\\\\"' '/certificate leaf = H/{print substr($2, 1, 40); exit}' renew.blood)
+signer=$(security find-identity -p codesigning | awk -v seal="$seal" '$2 == seal {print $2; exit}')
+codesign --force --sign "${signer:--}" "$app"
 echo "$PWD/$app"

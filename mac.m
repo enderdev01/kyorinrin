@@ -318,3 +318,6 @@ float kyorinrin_edit_spot(int32_t what) {
     CGFloat top = NSMinY(letter(start)), low = NSMaxY(letter(end ? end - 1 : 0));
     return line + (low > top ? MIN(MAX((y - top) / (low - top), 0), 1) : 0);
 }
+
+// Solo hace falta en Windows: aquí la firma la comprueba `codesign`.
+int32_t kyorinrin_genuine(const uint8_t *path, size_t len, const uint8_t *version, size_t version_len, const uint8_t *seal, size_t seal_len) { (void)path; (void)len; (void)version; (void)version_len; (void)seal; (void)seal_len; return 0; }

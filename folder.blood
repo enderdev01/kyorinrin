@@ -106,7 +106,7 @@ fn State.replant(mut s: State) {
 
 /// Lo que queda para el árbol o el índice en la barra lateral.
 pub fn State.list_h(s: State) -> f32 {
-    let used = (if std.os.windows() { 18.0f32 + 34.0 } else { 52.0 }) + 134.0 + 16.0 + 40.0 + 14.0 + 24.0 + (if s.folder.is_empty() { 0.0f32 } else { 38.0 })
+    let used = (if std.os.windows() { 18.0f32 + 34.0 } else { 52.0 }) + 134.0 + 16.0 + 40.0 + 14.0 + 24.0 + (if s.folder.is_empty() { 0.0f32 } else { 38.0 }) + (if s.news() { NEWS + 2.0 } else { 0.0 })
     std.num.max(s.h - used, 40.0)
 }
 

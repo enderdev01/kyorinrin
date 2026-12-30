@@ -39,7 +39,7 @@ Este documento reúne **cada formato** que Kyorinrin sabe leer: texto en *cursiv
 > Con `Ctrl +` o `⌘ +` la letra crece.
 
 > [!IMPORTANT]
-> Nada sale de tu equipo: la app no se conecta a internet.
+> Tus documentos no salen de tu equipo.
 
 > [!WARNING]
 > Las imágenes de la web enseñan su nombre en vez de cargarse.

@@ -18,7 +18,7 @@ La primera vez sale una página de bienvenida que enseña lo que puede hacer. Si
 
 ![Diagramas](docs/diagramas.png)
 
-La tira de colores de la derecha marca por dónde vas, y se arrastra. No se conecta a internet: las imágenes de la web enseñan su nombre.
+La tira de colores de la derecha marca por dónde vas, y se arrastra. Un documento nunca hace que la app se conecte a internet: las imágenes de la web enseñan su nombre.
 
 ## Carpetas
 
@@ -33,6 +33,29 @@ Con `⌘E` el Markdown aparece a la izquierda y la página, a la derecha, cambia
 ![El editor](docs/editor.png)
 
 Tu archivo solo cambia cuando pulsas `⌘S`. Mientras tanto se guarda una copia de seguridad en tu equipo: si sales sin guardar, o la app se cierra sola, al abrirla sigue todo donde estaba. Al cerrar un documento con cambios, pregunta. Si otro programa cambió el archivo, también avisa. Un archivo que no esté en UTF-8 solo se puede leer.
+
+## Actualizaciones
+
+Cuando hay una versión nueva sale un botón; al pulsarlo se descarga, se comprueba su firma y la app se cambia sola. Si la hay al abrir y todavía no has tocado nada, se actualiza sin preguntar. Lo que no hayas guardado sigue ahí después.
+
+Es lo único para lo que se conecta: a GitHub, a buscar versiones y descargarlas. No envía nada de tus documentos ni de ti; GitHub ve tu dirección IP, como en cualquier descarga.
+
+## Instalar en Mac
+
+Necesitas un Mac con Apple Silicon (M1 o posterior) y macOS 15 o más nuevo.
+
+1. Descarga el `.dmg` de la [página de versiones](https://github.com/enderdev01/kyorinrin/releases) y arrastra Kyorinrin a **Aplicaciones**. Abierta desde el `.dmg` no puede actualizarse sola.
+2. Ábrela. macOS avisará de que no puede verificarla, porque **no está firmada con una cuenta de pago de Apple**. Cierra el aviso.
+3. Ve a **Ajustes del Sistema › Privacidad y seguridad**, baja hasta el final, pulsa **Abrir igualmente** y confirma. [Así lo explica Apple](https://support.apple.com/en-us/102445).
+
+## Instalar en Windows
+
+Necesitas Windows 11 de 64 bits. No pide ser administrador.
+
+- **Sin instalar:** descarga el `.exe` de la [página de versiones](https://github.com/enderdev01/kyorinrin/releases) y ábrelo.
+- **Instalado para tu cuenta:** descarga el `.zip` de Windows, descomprímelo entero y haz doble clic en `Instalar.cmd`. Sale en el menú Inicio y se quita desde **Configuración › Aplicaciones**.
+
+El `.exe` no está firmado: la primera vez Windows avisa de «editor desconocido».
 
 ## Atajos
 
@@ -57,6 +80,6 @@ En Windows, `Ctrl` en vez de `⌘`.
 Hace falta [Blood](https://github.com/anomalyco/blood) 0.0.25.
 
 - `./check.sh` revisa y prueba.
-- `./build.sh` arma `build/Kyorinrin.app`; `./release.sh`, el `.dmg`.
+- `./build.sh` arma `build/Kyorinrin.app`; `./release.sh` arma y firma lo que se publica.
 - `.\windows\compilar.ps1` compila `windows\Kyorinrin.exe`, e `Instalar.cmd` lo instala en tu cuenta.
 - `./shots.sh CARPETA` fotografía `ejemplo/ejemplo.md` en claro y oscuro.
