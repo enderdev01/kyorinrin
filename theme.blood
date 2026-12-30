@@ -1,0 +1,94 @@
+namespace kyorinrin
+
+// La paleta de Akaname: grises casi negros (o casi blancos), matices apagados para lo que significa algo y una tira de luces RGB.
+
+@derive(Copy)
+pub struct Scheme {
+    dark: bool,
+    /// Avisos: ámbar.
+    warning: ui.Color,
+    /// Relleno del botón principal, con `on_action` encima.
+    action: ui.Color,
+    on_action: ui.Color,
+    /// Fila elegida.
+    selected: ui.Color,
+    surface: ui.Color,
+    card: ui.Color,
+    dialog: ui.Color,
+    track: ui.Color,
+    text: ui.Color,
+    muted: ui.Color,
+    outline: ui.Color,
+    scrim: ui.Color,
+    hairline: ui.Color,
+}
+
+pub fn Scheme.new(dark: bool) -> Scheme {
+    Scheme {
+        dark,
+        warning: pick(dark, 0xe0b060u32, 0x855800u32),
+        action: pick(dark, 0xededeeu32, 0x171718u32),
+        on_action: pick(dark, 0x0a0a0bu32, 0xffffffu32),
+        selected: pick(dark, 0x1d1d1fu32, 0xe9e9eau32),
+        surface: pick(dark, 0x080809u32, 0xfafafau32),
+        card: pick(dark, 0x0f0f10u32, 0xffffffu32),
+        dialog: pick(dark, 0x151516u32, 0xffffffu32),
+        track: pick(dark, 0x1f1f21u32, 0xe4e4e6u32),
+        text: pick(dark, 0xededeeu32, 0x171718u32),
+        muted: pick(dark, 0x929296u32, 0x66666au32),
+        outline: pick(dark, 0x5c5c60u32, 0x98989cu32),
+        scrim: ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.6 } else { 0.3 }),
+        hairline: pick(dark, 0x222224u32, 0xe0e0e2u32),
+    }
+}
+
+fn pick(dark: bool, night: u32, day: u32) -> ui.Color { ui.Color.from_rgb(if dark { night } else { day }, 1.0) }
+
+/// Matices que se leen como texto sobre `card`: siempre superan 4.5:1.
+@derive(Copy, Eq)
+pub enum Hue { Blue, Amber, Teal, Purple, Green, Pink, Red }
+
+pub fn Scheme.hue(s: Scheme, h: Hue) -> ui.Color {
+    let (night, day) = match h {
+        .Blue => (0x6da2deu32, 0x2f6aa8u32)
+        .Amber => (0xd8a761u32, 0x855800u32)
+        .Teal => (0x2da79bu32, 0x00736au32)
+        .Purple => (0xb992d6u32, 0x7f509fu32)
+        .Green => (0x98bb73u32, 0x4c6f22u32)
+        .Pink => (0xc67a9eu32, 0x9c4672u32)
+        .Red => (0xe27d7du32, 0xad3a3au32)
+    }
+    pick(s.dark, night, day)
+}
+
+/// Los colores de las series de una gráfica: rellenos, no texto.
+const SERIES_NIGHT: [u32; 8] = [0x6da2deu32, 0xd8a761u32, 0x2da79bu32, 0xb992d6u32, 0x98bb73u32, 0xc67a9eu32, 0x55bddcu32, 0xa19341u32]
+const SERIES_DAY: [u32; 8] = [0x4c89ccu32, 0xc38c37u32, 0x009084u32, 0xa276c2u32, 0x7da451u32, 0xb15d87u32, 0x0ea6c8u32, 0x8b7b02u32]
+
+pub fn Scheme.series(s: Scheme, i: u64) -> ui.Color { ui.Color.from_rgb(if s.dark { SERIES_NIGHT[i % 8] } else { SERIES_DAY[i % 8] }, 1.0) }
+
+/// Luces de la tira RGB, en círculo: la última vuelve a la primera.
+const LIGHTS: [u32; 6] = [0xff4d6du32, 0xffa531u32, 0x3ddc84u32, 0x22c8e6u32, 0x4d7dffu32, 0xb45cffu32]
+
+/// Color de la tira en `at`; cada vuelta completa mide 1.
+pub fn light(at: f32) -> ui.Color {
+    let x = (at - std.f32.floor(at)) * 6.0
+    let i = std.num.min(x.to_u64(), 5)
+    ui.Color.over_srgb(ui.Color.from_rgb(LIGHTS[i], 1.0), ui.Color.from_rgb(LIGHTS[(i + 1) % 6], 1.0), x - i.to_f32())
+}
+
+/// Blanco o negro, el que mejor se lea encima. Siempre supera 4.5:1.
+pub fn ink(fill: ui.Color) -> ui.Color {
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let black = ui.Color.from_rgb(0u32, 1.0)
+    if contrast(fill, white) > contrast(fill, black) { white } else { black }
+}
+
+/// Contraste WCAG entre dos colores opacos.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b
+    let y = 0.2126 * b.r + 0.7152 * b.g + 0.0722 * b.b
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+pub fn over(base: ui.Color, top: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(base, top, alpha) }

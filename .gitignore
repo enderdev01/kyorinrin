@@ -1,0 +1,10 @@
+.blood/
+*.o
+*.obj
+*.pdb
+*.lib
+*.exp
+*.exe
+/build/
+.DS_Store
+*.iconset

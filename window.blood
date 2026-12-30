@@ -1,0 +1,481 @@
+namespace kyorinrin
+
+// La ventana: reparte los mensajes y hace los encargos que necesitan el disco o el sistema.
+
+/// `mac.m` y `win.c`. Solo desde el hilo de la ventana.
+pub extern service Native {
+    fn setup() = "kyorinrin_setup";
+    fn ready() = "kyorinrin_ready";
+    fn take(mut out: [u8]) -> i32 = "kyorinrin_take";
+    /// Mac: un archivo o una carpeta. Windows: lo que diga `folder`.
+    fn pick(folder: i32, mut out: [u8]) -> i32 = "kyorinrin_pick";
+    fn copied(mut out: [u8]) -> i32 = "kyorinrin_copied";
+    fn open(url: [u8]) -> i32 = "kyorinrin_open";
+    fn dark() -> i32 = "kyorinrin_dark";
+    fn still() -> i32 = "kyorinrin_still";
+    /// Pregunta dónde guardar un documento nuevo.
+    fn name(mut out: [u8]) -> i32 = "kyorinrin_name";
+    /// Cambia el contenido de un archivo de una vez, sin perder sus permisos ni romper un enlace simbólico.
+    fn write(path: [u8], bytes: [u8]) -> i32 = "kyorinrin_write";
+    /// `kind` 0: cambios sin guardar. 1: el archivo cambió por fuera. Responde 1 guardar, 2 no guardar, 0 cancelar.
+    fn question(kind: i32, name: [u8]) -> i32 = "kyorinrin_question";
+    /// Pone el texto en el editor, con `line` arriba.
+    fn edit_fill(text: [u8], line: f32) = "kyorinrin_edit_fill";
+    /// `shown` es lo que se ve de los `w` puntos de ancho.
+    fn edit_place(x: f32, y: f32, shown: f32, w: f32, h: f32, size: f32, dark: i32) = "kyorinrin_edit_place";
+    fn edit_hide() = "kyorinrin_edit_hide";
+    fn edit_focus() = "kyorinrin_edit_focus";
+    /// Sube con cada cambio que hace quien escribe.
+    fn edit_revision() -> i32 = "kyorinrin_edit_revision";
+    fn edit_length() -> i32 = "kyorinrin_edit_length";
+    fn edit_read(mut out: [u8]) -> i32 = "kyorinrin_edit_read";
+    /// Atajo de la app pulsado dentro del editor, o 0.
+    fn edit_key() -> i32 = "kyorinrin_edit_key";
+    /// 0: qué parte se ha desplazado. 1: la línea que hay a esa parte del alto. 2: la línea del cursor.
+    fn edit_spot(what: i32) -> f32 = "kyorinrin_edit_spot";
+}
+
+const MAX_FILE: u64 = 20000000
+const MAX_IMAGE: u64 = 60000000
+/// shortcut: 100 imágenes por documento; la ventana guarda 256 y las demás enseñan su nombre.
+const MAX_IMAGES: u64 = 100
+
+pub struct Shots { folder: str, step: u64 = 0, dark: bool }
+
+fn window(file: Option<str>, shots: Option<str>, size: (f32, f32))
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native, ui.WindowHost, ui.engine.HostTextProbe } {
+    let s = State { look: Scheme.new(Native.dark() != 0), w: size.0, h: size.1, load: file.clone() }
+    s.still = shots.is_some() || Native.still() != 0
+    s.born = std.sys.Clock.now()
+    s.now = s.born
+    s.lively = s.born
+    let home = data_folder()
+    if shots.is_none() { restore_saved(mut s, home) }
+    let motion: ui.MotionPref = if s.still { .Reduced } else { .Full }
+    let capture = Shots { folder: if shots is .Some(folder) { folder.clone() } else { "" }, dark: s.look.dark }
+    let host: u64 = 0
+    let used: Vec<ui.ImageId> = []
+    let desk = Desk {}
+    let quick = true
+    let fresh = true
+    let guard = Guard {}
+    Native.setup()
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    // La cursiva de San Francisco no se puede pedir por su nombre; la de Helvetica Neue es su pariente más cercana.
+    r.font(ITALIC, if std.os.windows() { "SegoeUI-Italic" } else { "HelveticaNeue-Italic" })
+    r.font(BOLD_ITALIC, if std.os.windows() { "SegoeUI-SemiboldItalic" } else { "HelveticaNeue-BoldItalic" })
+    while r.next(
+        mut s,
+        { s, mut sh => shell(s, mut sh, motion, size) },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds =>
+            s.now = std.sys.Clock.now()
+            if s.glide is .Some(g) { if s.now > g.at + 300000000 { s.glide = .None } }
+            let was_focused = s.focused
+            s.apply(move msg)
+            if s.focused && !was_focused && Native.dark() != 0 != s.look.dark { s.look = Scheme.new(!s.look.dark); s.stale = true }
+            if host != 0 { s.settle(host); let _ = s.trace(host) }
+            if s.notices != s.told { s.told = s.notices; cmds.after(std.time.millis(s.linger().to_i64()), .Expire { id: s.notices }) }
+        },
+    ) {
+        if host == 0 {
+            let _ = r.with_window(ui.app.MAIN) { mut w => { host = w.host_handle() } }
+            if host != 0 { Native.ready() }
+        }
+        let changed = false
+        if fresh && host != 0 && shots.is_none() {
+            fresh = false
+            // Lo que quedó sin guardar va primero; si además se abrió un archivo, se pregunta.
+            let wish = s.load.take()
+            if recover(mut r, mut s, home, mut used) { guard.kept = true; changed = true }
+            else if wish.is_none() && first_time(home) {
+                s.pasted = tour()
+                load(mut r, mut s, UNTITLED, mut used)
+                s.pasted = ""
+                s.tour = true
+                changed = true
+            }
+            if wish is .Some(path) { s.apply(.Load { path }) }
+        }
+        if s.ask || s.ask_folder {
+            let folder = s.ask_folder
+            s.ask = false
+            s.ask_folder = false
+            if picked(folder) is .Some(path) { s.apply(.Load { path }) }
+        }
+        if s.paste && host != 0 {
+            s.paste = false
+            // Copiar el archivo en el Finder o en el Explorador también vale.
+            if copied_file() is .Some(path) { s.apply(.Load { path }) } else { s.apply(.Pasted { text: ui.engine.host_clipboard_read(host) ?? "" }) }
+            changed = true
+        }
+        if shots.is_none() { if taken() is .Some(path) { s.apply(.Load { path }) } }
+        if s.load.take() is .Some(path) { load(mut r, mut s, path, mut used); changed = true }
+        if s.rescan {
+            s.rescan = false
+            let from = std.sys.Clock.now()
+            // Con una carpeta enorme, volver a la ventana daría un tirón: esa se vuelve a abrir.
+            if quick { if scan(s.folder) is .Some(files) { if files != s.files { s.files = move files; s.replant(); changed = true } } }
+            quick = std.sys.Clock.now() - from < 40000000
+        }
+        if host != 0 && s.stale {
+            let from = std.sys.Clock.now()
+            s.settle(host)
+            // shortcut: un documento enorme abre el editor de golpe; repartir solo lo visible lo arreglaría.
+            s.heavy = std.sys.Clock.now() - from > 12000000
+            changed = true
+        }
+        if !s.open.is_empty() { let url = std.mem.take(mut s.open); if Native.open(url) == 0 { s.tell("No se pudo abrir ese enlace."); changed = true } }
+        if !s.clipboard.is_empty() { let text = std.mem.take(mut s.clipboard); if !ui.engine.host_clipboard_write(host, text) { s.tell("No se pudo copiar."); changed = true } }
+        let cursor = s.cursor
+        let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.set_cursor(cursor) } }
+        if s.save && shots.is_none() { s.save = false; save(s, home) }
+        if s.pending.take() is .Some(wish) { if settled(mut s) { s.dirty = false; s.apply(move wish) } else { desk.focus = std.sys.Clock.now() + 100000000 }; changed = true }
+        if s.write { s.write = false; let _ = keep(mut s); changed = true }
+        if host != 0 && shots.is_none() { if edit(mut r, mut s, mut desk, mut used, host) { changed = true } }
+        if shots.is_none() && !protect(s, mut guard, home) && s.quit {
+            // Sin copia de seguridad (el disco lleno, por ejemplo), salir sí perdería los cambios.
+            if s.dirty && !settled(mut s) { s.quit = false }
+            changed = true
+        }
+        if s.quit { r.request_quit() }
+        if changed { r.invalidate_all(); r.wake_now() }
+        if shots.is_some() { photograph(mut r, mut s, mut capture) }
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref, size: (f32, f32)) {
+    sh.window_with(ui.app.MAIN, if s.path.is_empty() { NAME } else { s.name() }, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(size.0, size.1), min: .Some(ui.app.Size.new(720.0, 460.0)), toolbar: .Unified { sidebar_w: SIDEBAR }, tabbed: true },
+        theme: if s.look.dark { .Dark } else { .Light }, motion, capacity: 4096,
+    })
+    sh.on_change { info => .Resized { w: info.w, h: info.h, focused: info.focused } }
+    sh.on_close(.Quit)
+    if s.slide.is_some() { sh.every("editor", std.time.millis(8), .Tick) }
+    if s.unread { sh.every("escribe", std.time.millis(30), .Tick) }
+    // Un aviso que puso la ventana todavía no tiene cuenta atrás.
+    if s.notices != s.told { sh.every("aviso", std.time.millis(1), .Tick) }
+    if s.glide.is_some() { sh.every("vida", std.time.millis(16), .Tick) }
+    // La mascota llega a 60 por segundo, respira a 30 y luego descansa.
+    else if s.path.is_empty() && s.focused && !s.still && s.now < s.lively + LIVELY { sh.every("vida", std.time.millis(if s.now < s.born + 1700000000 { 16 } else { 33 }), .Tick) }
+    // En el Mac un documento soltado despierta a la app; en Windows espera aquí como mucho esto. El editor también se mira así.
+    if std.os.windows() || s.editing { sh.every("correo", std.time.millis(400), .Tick) }
+}
+
+fn received(got: i32, buf: Vec<u8>) -> Option<str> { if got <= 0 { .None } else { .Some(std.text.from_utf8_lossy(buf[0..got.to_u64()])) } }
+
+fn picked(folder: bool) -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(100000, 0u8)
+    let got = Native.pick(if folder { 1 } else { 0 }, mut buf)
+    received(got, buf)
+}
+
+fn taken() -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(100000, 0u8)
+    let got = Native.take(mut buf)
+    received(got, buf)
+}
+
+fn copied_file() -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(100000, 0u8)
+    let got = Native.copied(mut buf)
+    received(got, buf)
+}
+
+/// Lee un documento y sus imágenes. Si no se puede, el que estaba sigue abierto.
+fn load(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: str, mut used: Vec<ui.ImageId>) needs { std.sys.Fs, ui.WindowHost } {
+    if path == UNTITLED { let text = s.pasted.clone(); present(mut r, mut s, path, text, mut used); return }
+    if scan(path) is .Some(files) {
+        if files.is_empty() { s.dirty = s.source != s.saved; s.tell("No hay ningún Markdown en «${file_name(path)}»."); return }
+        let full = files.len() >= MAX_DOCS
+        s.enter(path, move files)
+        load(mut r, mut s, "${s.folder}/${cover(s.files)}", mut used)
+        if full { s.tell("Hay demasiados documentos: se ven los primeros $MAX_DOCS.") }
+        return
+    }
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MAX_FILE)? } catch {
+        std.sys.IoError { .. } => {
+            // Un enlace que no llevó a nada no cuenta como paso atrás.
+            if !s.history.is_empty() { if s.history[s.history.len() - 1].0 == s.path { let _ = s.history.pop() ?? ("", 0.0) } }
+            s.recents.retain { r => r != path }
+            s.arrive = 0.0
+            s.anchor = ""
+            s.dirty = s.source != s.saved
+            s.tell("No se pudo abrir «${file_name(path)}».")
+            return
+        }
+    }
+    let raw = bytes.view_of()
+    for i in 0..std.num.min(raw.len, 8000) { if raw[i] == 0u8 { s.dirty = s.source != s.saved; s.tell("«${file_name(path)}» no es un archivo de texto."); return } }
+    let text = std.text.from_utf8_lossy(raw)
+    present(mut r, mut s, path, text, mut used)
+    if std.bytes.of_str(text).view_of() != raw { s.frozen = true; if s.editing { s.apply(.Edit) } }
+}
+
+fn present(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: str, text: str, mut used: Vec<ui.ImageId>) needs { std.sys.Fs, ui.WindowHost } {
+    let doc = read(text)
+    let pics = pictures(mut r, s, path, doc, false, mut used)
+    s.show(path, move doc, move pics)
+    s.show_source(text)
+}
+
+/// Las imágenes de un documento. Con `same`, las que ya estaban puestas no se leen otra vez.
+fn pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, s: State, path: str, doc: Doc, same: bool, mut used: Vec<ui.ImageId>) -> Vec<Loaded> needs { std.sys.Fs, ui.WindowHost } {
+    let old = std.mem.take(mut used)
+    let pics: Vec<Loaded> = []
+    let _ = r.with_window(ui.app.MAIN) { mut w => {
+        if !same { for id in old { w.release_image(id) } }
+        for p in doc.pics {
+            let made = Loaded {}
+            let kept = false
+            if same { for i in 0..s.doc.pics.len() { if s.doc.pics[i].src == p.src && s.doc.pics[i].w == p.w && !s.pics[i].id.is_none() { made = s.pics[i]; kept = true; break } } }
+            if kept { if !used.contains(made.id) { used.push(made.id) } }
+            else if used.len() < MAX_IMAGES { if beside(path, p.src) is .Some(file) { if picture(file, p.w) is .Some(img) {
+                let id = w.upload_image(img.pixels, img.w, img.h)
+                if !id.is_none() { used.push(id); made = Loaded { w: img.shown_w, h: img.shown_h, id } }
+            } } }
+            pics.push(made)
+        }
+        if same { for id in old { if !used.contains(id) { w.release_image(id) } } }
+    } }
+    pics
+}
+
+// ---- El editor
+
+@derive(Copy, Eq)
+struct Place { x: f32 = 0.0, shown: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0, size: f32 = 0.0, dark: bool = false }
+
+/// Lo último que se le dijo al editor y lo último que contó.
+struct Desk {
+    shown: bool = false
+    place: Place = Place {}
+    revision: i32 = 0
+    share: f32 = 0.0
+    line: f32 = 0.0
+    typed: u64 = 0
+    /// Cuándo devolverle el teclado: tras cancelar una salida, Blood enseña otra vez la ventana y se lo queda.
+    focus: u64 = 0
+    /// Lo que tardó la última lectura: con documentos enormes se espera a una pausa.
+    cost: u64 = 0
+}
+
+/// Coloca el editor y recoge lo que se escribió. Verdadero si hay algo que enseñar.
+fn edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut d: Desk, mut used: Vec<ui.ImageId>, host: u64) -> bool needs { std.sys.Fs, std.sys.Clock, Native, ui.WindowHost, ui.engine.HostTextProbe } {
+    if !s.editing && s.part <= 0.0 {
+        if d.shown { d.shown = false; Native.edit_hide() }
+        return false
+    }
+    s.now = std.sys.Clock.now()
+    let place = Place { x: s.side(), shown: s.divider() - s.side(), w: s.half(), h: s.view_h(), size: 13.0 * s.scale(), dark: s.look.dark }
+    if !d.shown || place != d.place {
+        d.place = place
+        Native.edit_place(place.x, HEADER, place.shown, place.w, place.h, place.size, if place.dark { 1 } else { 0 })
+    }
+    if s.fill {
+        s.fill = false
+        Native.edit_fill(s.source, if s.scroll > 0.0 { s.line_at(s.scroll) } else { 0.0 })
+        d.revision = Native.edit_revision()
+        d.share = -1.0
+        // Preparar el editor tarda: que ese rato no se coma el principio del movimiento.
+        if s.slide is .Some(g) { s.slide = .Some(Glide { from: g.from, at: std.sys.Clock.now() }) }
+    }
+    d.shown = true
+    if d.focus > 0 && s.now >= d.focus { d.focus = 0; Native.edit_focus() }
+    let changed = false
+    let revision = Native.edit_revision()
+    if revision != d.revision {
+        d.revision = revision
+        d.typed = s.now
+        let buf: Vec<u8> = Vec.filled(std.num.max(Native.edit_length(), 0).to_u64(), 0u8)
+        let got = Native.edit_read(mut buf)
+        s.apply(.Typed { text: std.text.from_utf8_lossy(buf[0..std.num.max(got, 0).to_u64()]) })
+        changed = true
+    }
+    if s.unread && s.now - d.typed >= (if d.cost > 25000000 { std.num.min(d.cost * 2, 700000000) } else { 0 }) {
+        let doc = read(s.source)
+        let pics = pictures(mut r, s, s.path, doc, true, mut used)
+        s.retype(move doc, move pics, host)
+        s.reveal(Native.edit_spot(2))
+        d.cost = std.sys.Clock.now() - s.now
+        d.share = Native.edit_spot(0)
+        d.line = Native.edit_spot(1)
+        changed = true
+    }
+    let (share, line) = (Native.edit_spot(0), Native.edit_spot(1))
+    if share != d.share || line != d.line {
+        // Al abrirse, la hoja ya está donde se leía.
+        if d.share >= 0.0 && s.slide.is_none() && !s.unread { s.accompany(line, share); changed = true }
+        d.share = share
+        d.line = line
+    }
+    let key = Native.edit_key()
+    if key != 0 {
+        changed = true
+        match key { 101 => s.apply(.Edit), 115 => s.apply(.Save), 110 => s.apply(.New), 111 => s.apply(.Ask), 119 => s.apply(.Close), 43 => s.apply(.Zoom { step: 1 }), 45 => s.apply(.Zoom { step: -1 }), 48 => s.apply(.Zoom { step: 0 }), _ => {} }
+    }
+    changed
+}
+
+/// Pregunta qué hacer con los cambios. Verdadero si se puede seguir.
+fn settled(mut s: State) -> bool needs { std.sys.Fs, Native } {
+    match Native.question(0, s.name()) { 1 => keep(mut s), 2 => true, _ => false }
+}
+
+/// Guarda el documento. Falso si no se pudo o se canceló: los cambios siguen en el editor.
+fn keep(mut s: State) -> bool needs { std.sys.Fs, Native } {
+    let path = s.path.clone()
+    if path == UNTITLED {
+        let buf: Vec<u8> = Vec.filled(100000, 0u8)
+        let got = Native.name(mut buf)
+        path = received(got, buf) ?? return false
+    } else {
+        // Otro programa pudo escribir en él desde que se abrió.
+        let now = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path, MAX_FILE)?.view_of()) } catch { std.sys.IoError { .. } => s.encoded(s.saved) }
+        if now != s.encoded(s.saved) && Native.question(1, s.name()) != 1 { return false }
+    }
+    if Native.write(path, s.encoded(s.source)) == 0 { s.tell("No se pudo guardar «${file_name(path)}»."); return false }
+    s.saved = s.source.clone()
+    s.version += 1
+    s.tour = false
+    s.dirty = false
+    if path != s.path { s.path = path.clone(); s.remember(path); s.unread = true; s.rescan = !s.folder.is_empty() }
+    s.done("Guardado")
+    true
+}
+
+struct Picture { pixels: Vec<u8>, w: u64, h: u64, shown_w: f32, shown_h: f32 }
+
+/// Una imagen del disco, reducida a lo que cabe en la columna. Nada si no se puede leer.
+fn picture(file: str, asked: f32) -> Option<Picture> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(file, MAX_IMAGE)? } catch { std.sys.IoError { .. } => return .None }
+    let raw = bytes.view_of()
+    if std.text.ascii_lower_str(file).ends_with(".svg") {
+        let (w, h) = svg_size(std.text.from_utf8_lossy(raw[0..std.num.min(raw.len, 4000)]))
+        let shown = std.num.min(if asked > 0.0 { asked } else { w }, 1260.0)
+        let tall = shown * h / w
+        if tall > 6000.0 { return .None }
+        let made = svg.render(raw, (shown * 2.0).to_u64(), std.num.max((tall * 2.0).to_u64(), 1)) ?? return .None
+        return .Some(Picture { w: made.width, h: made.height, shown_w: shown, shown_h: tall, pixels: move made.pixels })
+    }
+    let img = image.decode(raw, image.Caps.default()) ?? return .None
+    if img.w == 0u32 || img.h == 0u32 { return .None }
+    let shown = if asked > 0.0 { asked } else { img.w.to_f32() }
+    let tall = shown * img.h.to_f32() / img.w.to_f32()
+    let wide = std.num.min(img.w, std.num.min((shown * 2.0).to_u32() + 1u32, 2000u32))
+    if wide < img.w { let high = std.num.max((img.h.to_u64() * wide.to_u64() / img.w.to_u64()).to_u32(), 1u32); img = image.resize(img, wide, high) ?? return .None }
+    .Some(Picture { w: img.w.to_u64(), h: img.h.to_u64(), shown_w: shown, shown_h: tall, pixels: move img.pixels })
+}
+
+/// El tamaño que declara un SVG; sin él, uno prudente.
+pub fn svg_size(text: str) -> (f32, f32) {
+    let at = text.find("<svg") ?? return (300.0, 150.0)
+    let end = text.find_from(">", at) ?? text.len()
+    let tag = text[at + 4..end].clone()
+    let box: Vec<f32> = []
+    for n in (attr(tag, "viewbox") ?? "").replace(",", " ").split(" ") { if !n.trim().is_empty() { box.push((std.num.parse_f64(n) ?? 0.0).to_f32()) } }
+    let w = side(tag, "width")
+    let h = side(tag, "height")
+    if box.len() == 4 && box[2] > 0.0 && box[3] > 0.0 {
+        let ratio = box[3] / box[2]
+        if w > 0.0 { return (w, if h > 0.0 { h } else { w * ratio }) }
+        return if h > 0.0 { (h / ratio, h) } else { (box[2], box[3]) }
+    }
+    if w > 0.0 && h > 0.0 { (w, h) } else { (300.0, 150.0) }
+}
+
+fn side(tag: str, name: str) -> f32 { (std.num.parse_f64((attr(tag, name) ?? "").replace("px", "").trim()) ?? 0.0).to_f32() }
+
+// ---- La copia de seguridad de lo que no se ha guardado
+
+struct Guard {
+    /// La versión que ya está a salvo, o que no hace falta guardar.
+    version: u64 = 0
+    /// Hay una copia en el disco.
+    kept: bool = false
+    seen: u64 = 0
+    since: u64 = 0
+    /// Desde cuándo hay algo sin copiar.
+    first: u64 = 0
+}
+
+/// Copia lo que no está guardado cuando se deja de escribir, o cada pocos segundos si no se para. Falso si no se pudo.
+fn protect(s: State, mut g: Guard, folder: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if s.version == g.version { return true }
+    let now = std.sys.Clock.now()
+    if s.version != g.seen { if g.seen == g.version { g.first = now }; g.seen = s.version; g.since = now }
+    let file = "$folder/sin-guardar.txt"
+    if !s.unsafe_text() {
+        if g.kept { std.sys.Fs.remove(file) ?? () }
+        g.kept = false
+    } else {
+        if s.editing && !s.quit && now - g.since < 700000000 && now - g.first < 4000000000 { return true }
+        std.sys.Fs.create_dir(folder) ?? ()
+        let ok = try { std.sys.Fs.write_atomic(file, s.draft())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { g.first = now; g.since = now; return false }
+        g.kept = true
+    }
+    g.version = s.version
+    g.seen = s.version
+    true
+}
+
+/// Vuelve a lo que quedó sin guardar la última vez, con el editor abierto. El archivo no se toca.
+fn recover(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, folder: str, mut used: Vec<ui.ImageId>) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("$folder/sin-guardar.txt", 3 * MAX_FILE)? } catch { std.sys.IoError { .. } => return false }
+    let .Some((path, base, text)) = undraft(std.text.from_utf8_lossy(bytes.view_of())) else { return false }
+    // Se parte del archivo como era entonces: si otro programa lo cambió, al guardar se avisa.
+    present(mut r, mut s, path, base, mut used)
+    s.apply(.Edit)
+    s.apply(.Typed { text })
+    s.done("Aquí sigue lo que no habías guardado")
+    true
+}
+
+/// Verdadero una sola vez por equipo.
+fn first_time(folder: str) -> bool needs { std.sys.Fs } {
+    let mark = "$folder/bienvenida.txt"
+    if std.sys.Fs.exists(mark) ?? true { return false }
+    std.sys.Fs.create_dir(folder) ?? ()
+    // Si no se puede apuntar, mejor no enseñarla que enseñarla siempre.
+    try { std.sys.Fs.write_atomic(mark, "")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+// ---- Lo que se recuerda: los últimos documentos y el tamaño de letra
+
+fn data_folder() -> str needs { std.sys.Env } {
+    if std.os.windows() { "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/$APP_ID" } else { "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/$APP_ID" }
+}
+
+fn restore_saved(mut s: State, folder: str) needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("$folder/recientes.txt", 200000)? } catch { std.sys.IoError { .. } => return }
+    let lines = std.text.from_utf8_lossy(bytes.view_of()).split("\n")
+    s.zoom = std.num.min(std.num.parse_u64(lines[0]) ?? NORMAL, ZOOMS.len - 1)
+    for i in 1..lines.len() { if !lines[i].is_empty() && s.recents.len() < MAX_RECENTS { s.recents.push(lines[i].clone()) } }
+}
+
+fn save(s: State, folder: str) needs { std.sys.Fs } {
+    let text = "${s.zoom}\n"
+    for r in s.recents { if !r.contains("\n") { text.push("$r\n") } }
+    // Si no se puede guardar, solo se pierden los recientes.
+    std.sys.Fs.create_dir(folder) ?? ()
+    std.sys.Fs.write_atomic("$folder/recientes.txt", text) ?? ()
+}
+
+/// `--capturas`: guarda el inicio, el documento entero por trozos, y lo mismo en el otro tema.
+fn photograph(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut c: Shots) needs { ui.WindowHost } {
+    c.step += 1
+    if c.step % 8 != 0 { r.invalidate_all(); r.wake_now(); return }
+    let n = c.step / 8 - 1
+    let file = "${c.folder}/${if n < 10 { "0" } else { "" }}$n-${if s.look.dark { "oscuro" } else { "claro" }}.png"
+    let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.screenshot(file) } }
+    let first = s.path.clone()
+    if first.is_empty() { r.request_quit(); return }
+    if s.scroll >= s.reach() - 1.0 {
+        if n >= 90 { r.request_quit(); return }
+        if s.look.dark != c.dark { s.apply(.Close); s.recents = [first, "/Usuarios/ana/notas/Ideas para el libro.md"] } else { s.look = Scheme.new(!s.look.dark); s.stale = true; s.scroll = 0.0 }
+    } else { let y = s.scroll + s.view_h() - 80.0; s.move_to(y, false) }
+    r.invalidate_all()
+    r.wake_now()
+}

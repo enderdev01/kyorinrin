@@ -1,0 +1,259 @@
+namespace kyorinrin
+
+// Antes de leer el Markdown se apartan las extensiones que `md` no conoce: fórmulas, notas al pie, resaltados, emojis y la cabecera YAML.
+// En su lugar queda una marca de la zona de uso privado de Unicode con el número de lo apartado.
+
+@derive(Copy, Eq)
+pub enum HoldKind { Math, Display, Foot, MarkOn, MarkOff, Emoji }
+
+pub struct Hold {
+    kind: HoldKind
+    /// Lo que significa: la fórmula, el nombre de la nota o el emoji.
+    value: str
+    /// Tal como estaba escrito, por si cae dentro de un bloque de código.
+    raw: str
+}
+
+pub struct Note { id: str, text: str }
+
+pub struct Prepared {
+    text: str = ""
+    holds: Vec<Hold> = []
+    notes: Vec<Note> = []
+    front: Vec<(str, str)> = []
+}
+
+/// U+E000 y U+E001 en UTF-8.
+const OPEN: str = "\u{e000}"
+const CLOSE: str = "\u{e001}"
+
+fn Prepared.hold(mut p: Prepared, kind: HoldKind, value: str, raw: str) {
+    p.text.push("$OPEN${p.holds.len()}$CLOSE")
+    p.holds.push(Hold { kind, value: value.clone(), raw: raw.clone() })
+}
+
+/// Posición del fin de la línea que empieza o sigue en `i`, sin contar el salto.
+fn line_end(s: str, i: u64) -> u64 { s.find_from("\n", i) ?? s.len() }
+
+fn run_of(s: str, i: u64, b: u8) -> u64 {
+    let n: u64 = 0
+    while i + n < s.len() && s.byte(i + n) == b { n += 1 }
+    n
+}
+
+fn is_space(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+pub fn prepare(source: str) -> Prepared {
+    let p = Prepared {}
+    // Las marcas son nuestras: si el archivo ya trae esos caracteres, se quitan.
+    let s = source.replace("\r\n", "\n").replace("\r", "\n").replace(OPEN, "").replace(CLOSE, "")
+    if s.starts_with("\u{feff}") { s = s[3..s.len()].clone() }
+    let i = front_matter(s, mut p)
+    let fence: (u8, u64) = (0u8, 0)
+    let marking = false
+    let start = true
+    while i < s.len() {
+        if start {
+            start = false
+            marking = false
+            let k = i
+            // Una valla puede ir dentro de una cita o de una lista.
+            while k < s.len() && (s.byte(k) == 32u8 || s.byte(k) == 62u8) { k += 1 }
+            let c = if k < s.len() { s.byte(k) } else { 0u8 }
+            if (c == 45u8 || c == 42u8 || c == 43u8) && k + 1 < s.len() && s.byte(k + 1) == 32u8 {
+                while k + 1 < s.len() && s.byte(k + 1) == 32u8 { k += 1 }
+                k += 1
+                c = if k < s.len() { s.byte(k) } else { 0u8 }
+            }
+            let n = if c == 96u8 || c == 126u8 { run_of(s, k, c) } else { 0 }
+            let end = line_end(s, i)
+            if fence.1 > 0 {
+                if c == fence.0 && n >= fence.1 && s[k + n..end].trim().is_empty() { fence = (0u8, 0) }
+                p.text.push(s[i..std.num.min(end + 1, s.len())])
+                i = end + 1
+                start = true
+                continue
+            }
+            if n >= 3 && !(c == 96u8 && s[k + n..end].contains("`")) {
+                fence = (c, n)
+                p.text.push(s[i..std.num.min(end + 1, s.len())])
+                i = end + 1
+                start = true
+                continue
+            }
+            if s[k..end].starts_with("[^") && definition(s, k, mut p) is .Some(next) { i = next; start = true; continue }
+        }
+        let b = s.byte(i)
+        if b == 10u8 { p.text.push("\n"); i += 1; start = true; continue }
+        if b == 96u8 {
+            let n = run_of(s, i, 96u8)
+            let to = closing_ticks(s, i + n, n) ?? (i + n)
+            p.text.push(s[i..to])
+            i = to
+            continue
+        }
+        if b == 92u8 && i + 1 < s.len() {
+            let next = s.byte(i + 1)
+            if next == 40u8 || next == 91u8 {
+                let shut = if next == 40u8 { "\\)" } else { "\\]" }
+                if math_end(s, i + 2, shut) is .Some(to) {
+                    p.hold(if next == 40u8 { .Math } else { .Display }, s[i + 2..to].clone(), s[i..to + 2].clone())
+                    i = to + 2
+                    continue
+                }
+            }
+            if next < 128u8 && next != 10u8 { p.text.push(s[i..i + 2]); i += 2 } else { p.text.push("\\"); i += 1 }
+            continue
+        }
+        if b == 36u8 {
+            if run_of(s, i, 36u8) >= 2 {
+                if math_end(s, i + 2, "$$$$") is .Some(to) { p.hold(.Display, s[i + 2..to].clone(), s[i..to + 2].clone()); i = to + 2; continue }
+            } else if dollar_end(s, i + 1) is .Some(to) { p.hold(.Math, s[i + 1..to].clone(), s[i..to + 1].clone()); i = to + 1; continue }
+        }
+        if b == 91u8 && s[i..s.len()].starts_with("[^") {
+            let end = line_end(s, i)
+            let to = s.find_from("]", i) ?? end
+            if to < end && to > i + 2 && !s[i + 2..to].contains(" ") { p.hold(.Foot, s[i + 2..to].clone(), s[i..to + 1].clone()); i = to + 1; continue }
+        }
+        if b == 61u8 && run_of(s, i, 61u8) == 2 && i + 2 < s.len() {
+            if marking && !is_space(s.byte(i - 1)) { p.hold(.MarkOff, "", "=="); marking = false; i += 2; continue }
+            if !marking && !is_space(s.byte(i + 2)) && (s.find_from("==", i + 2) ?? s.len()) < line_end(s, i) { p.hold(.MarkOn, "", "=="); marking = true; i += 2; continue }
+        }
+        if b == 58u8 {
+            let to = i + 1
+            while to < s.len() && (s.byte(to) >= 97u8 && s.byte(to) <= 122u8 || is_digit(s.byte(to)) || s.byte(to) == 95u8 || s.byte(to) == 43u8 || s.byte(to) == 45u8) { to += 1 }
+            if to > i + 1 && to < s.len() && s.byte(to) == 58u8 {
+                let e = emoji(s[i + 1..to])
+                if !e.is_empty() { p.hold(.Emoji, e, s[i..to + 1].clone()); i = to + 1; continue }
+            }
+        }
+        let to = i + 1
+        while to < s.len() && !s.is_char_boundary(to) { to += 1 }
+        // De una vez hasta el próximo carácter que pueda importar.
+        while to < s.len() && !special(s.byte(to)) { to += 1 }
+        p.text.push(s[i..to])
+        i = to
+    }
+    p
+}
+
+fn special(b: u8) -> bool { b == 10u8 || b == 96u8 || b == 92u8 || b == 36u8 || b == 91u8 || b == 61u8 || b == 58u8 }
+
+/// `---` en la primera línea: pares «clave: valor» hasta el siguiente `---`. Devuelve dónde sigue el documento.
+fn front_matter(s: str, mut p: Prepared) -> u64 {
+    if !s.starts_with("---\n") { return 0 }
+    let end = s.find_from("\n---", 3) ?? return 0
+    let after = line_end(s, end + 1)
+    if !s[end + 4..after].trim().is_empty() { return 0 }
+    let found: Vec<(str, str)> = []
+    let head = s[4..std.num.max(end, 4)].clone()
+    for line in head.split("\n") {
+        if line.trim().is_empty() || line.starts_with("#") { continue }
+        let nested = line.starts_with(" ") || line.starts_with("-") || line.starts_with("\t")
+        if nested && !found.is_empty() {
+            let last = found.len() - 1
+            let item = line.trim()
+            let value = if item.starts_with("- ") { item[2..item.len()].trim() } else { item.clone() }
+            if !found[last].1.is_empty() { found[last].1.push(", ") }
+            found[last].1.push(unquoted(value))
+            continue
+        }
+        // Sin «clave:» no es una cabecera, sino una línea divisoria y texto.
+        let at = line.find(":") ?? return 0
+        found.push((line[0..at].trim(), unquoted(line[at + 1..line.len()].trim())))
+    }
+    p.front = move found
+    std.num.min(after + 1, s.len())
+}
+
+fn unquoted(v: str) -> str {
+    let n = v.len()
+    if n >= 2 && (v.starts_with("\"") && v.ends_with("\"") || v.starts_with("'") && v.ends_with("'") || v.starts_with("[") && v.ends_with("]")) { v[1..n - 1].clone() } else { v.clone() }
+}
+
+fn closing_ticks(s: str, from: u64, n: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        let at = s.find_from("`", i) ?? return .None
+        if s[i..at].contains("\n\n") { return .None }
+        let k = run_of(s, at, 96u8)
+        if k == n { return .Some(at + k) }
+        i = at + k
+    }
+    .None
+}
+
+/// El cierre de una fórmula: no cruza una línea en blanco.
+fn math_end(s: str, from: u64, shut: str) -> Option<u64> {
+    let at = s.find_from(shut, from) ?? return .None
+    if at == from || s[from..at].contains("\n\n") { .None } else { .Some(at) }
+}
+
+/// El `$` que cierra: en la misma línea, sin espacio delante ni número detrás. Así «$5 y $10» sigue siendo dinero.
+fn dollar_end(s: str, from: u64) -> Option<u64> {
+    if from >= s.len() || is_space(s.byte(from)) { return .None }
+    let end = line_end(s, from)
+    let i = from
+    while i < end {
+        let b = s.byte(i)
+        if b == 92u8 { i += 2; continue }
+        if b == 36u8 { return if is_space(s.byte(i - 1)) || i + 1 < s.len() && is_digit(s.byte(i + 1)) { .None } else { .Some(i) } }
+        i += 1
+    }
+    .None
+}
+
+/// `[^id]: texto` y las líneas con sangría que siguen.
+fn definition(s: str, at: u64, mut p: Prepared) -> Option<u64> {
+    let end = line_end(s, at)
+    let to = s.find_from("]:", at) ?? return .None
+    if to >= end || to <= at + 2 { return .None }
+    let id = s[at + 2..to].clone()
+    let text = s[to + 2..end].trim()
+    let next = std.num.min(end + 1, s.len())
+    while next < s.len() {
+        let stop = line_end(s, next)
+        let line = s[next..stop]
+        if !(line.starts_with("    ") || line.starts_with("\t")) || line.trim().is_empty() { break }
+        text.push(" ")
+        text.push(line.trim())
+        next = std.num.min(stop + 1, s.len())
+    }
+    p.notes.push(Note { id, text })
+    .Some(next)
+}
+
+/// Devuelve lo apartado a su forma original: dentro del código nada se interpreta.
+pub fn restore(text: str, holds: Vec<Hold>) -> str {
+    if !text.contains(OPEN) { return text.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let at = text.find_from(OPEN, i) ?? text.len()
+        out.push(text[i..at])
+        if at == text.len() { break }
+        let end = text.find_from(CLOSE, at) ?? text.len()
+        let ix = std.num.parse_u64(text[at + 3..end]) ?? holds.len()
+        if ix < holds.len() { out.push(holds[ix].raw) }
+        i = std.num.min(end + 3, text.len())
+    }
+    out
+}
+
+/// Los emojis de GitHub más usados. Los demás se quedan como están escritos.
+fn emoji(name: str) -> str {
+    match name {
+        "rocket" => "🚀", "sparkles" => "✨", "tada" => "🎉", "fire" => "🔥", "bug" => "🐛", "warning" => "⚠️", "bulb" => "💡", "memo" | "pencil" => "📝"
+        "white_check_mark" => "✅", "heavy_check_mark" => "✔️", "x" => "❌", "star" => "⭐", "star2" => "🌟", "heart" => "❤️", "zap" => "⚡", "lock" => "🔒"
+        "key" => "🔑", "package" => "📦", "books" => "📚", "book" => "📖", "wrench" => "🔧", "hammer" => "🔨", "gear" => "⚙️", "link" => "🔗", "eyes" => "👀"
+        "+1" | "thumbsup" => "👍", "-1" | "thumbsdown" => "👎", "clap" => "👏", "wave" => "👋", "pray" => "🙏", "muscle" => "💪", "point_right" => "👉", "point_left" => "👈"
+        "smile" => "😄", "smiley" => "😃", "grin" => "😁", "joy" => "😂", "wink" => "😉", "blush" => "😊", "thinking" => "🤔", "cry" => "😢", "sob" => "😭", "sunglasses" => "😎", "heart_eyes" => "😍"
+        "100" => "💯", "boom" => "💥", "construction" => "🚧", "lipstick" => "💄", "art" => "🎨", "recycle" => "♻️", "arrow_up" => "⬆️", "arrow_down" => "⬇️", "arrow_right" => "➡️", "arrow_left" => "⬅️"
+        "question" => "❓", "exclamation" => "❗", "information_source" => "ℹ️", "computer" => "💻", "iphone" => "📱", "email" => "📧", "calendar" => "📅", "chart_with_upwards_trend" => "📈", "bar_chart" => "📊"
+        "mag" => "🔍", "hourglass" => "⌛", "clock" => "🕐", "coffee" => "☕", "beer" => "🍺", "trophy" => "🏆", "dart" => "🎯", "robot" => "🤖", "globe_with_meridians" => "🌐", "earth_americas" => "🌎"
+        "house" => "🏠", "folder" => "📁", "open_file_folder" => "📂", "page_facing_up" => "📄", "clipboard" => "📋", "pushpin" => "📌", "no_entry" => "⛔", "stop_sign" => "🛑", "red_circle" => "🔴", "green_circle" => "🟢"
+        _ => ""
+    }
+}
+

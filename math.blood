@@ -1,0 +1,186 @@
+namespace kyorinrin
+
+// Fórmulas de LaTeX en una línea, con los signos de Unicode.
+// shortcut: las fracciones salen como «(a)/(b)» y las matrices como «[a b; c d]»; para verlas en dos dimensiones haría falta un compositor propio.
+
+struct Tex { src: str, at: u64 = 0, out: Vec<Piece> = [] }
+
+/// Los trozos de una fórmula: las letras en cursiva, los índices arriba y abajo.
+pub fn tex(src: str, look: Look) -> Vec<Piece> {
+    let t = Tex { src: src.trim() }
+    t.group(look, 0)
+    move t.out
+}
+
+fn Tex.put(mut t: Tex, text: str, look: Look) {
+    let n = t.out.len()
+    if n > 0 {
+        if t.out[n - 1] is .Text { text: before, look: same } {
+            if same == look { let joined = "$before$text"; t.out[n - 1] = .Text { text: joined, look }; return }
+        }
+    }
+    t.out.push(.Text { text: text.clone(), look })
+}
+
+/// Lee hasta la llave que cierra o hasta el final.
+fn Tex.group(mut t: Tex, look: Look, depth: u64) {
+    while t.at < t.src.len() {
+        if t.src.byte(t.at) == 125u8 { t.at += 1; if depth > 0 { return }; continue }
+        t.one(look, depth)
+    }
+}
+
+/// Un argumento: un grupo entre llaves o un solo signo.
+fn Tex.arg(mut t: Tex, look: Look, depth: u64) {
+    while t.at < t.src.len() && is_space(t.src.byte(t.at)) { t.at += 1 }
+    if t.at >= t.src.len() { return }
+    if t.src.byte(t.at) == 123u8 { t.at += 1; if depth < 40 { t.group(look, depth + 1) } } else { t.one(look, depth + 1) }
+}
+
+/// El texto tal cual de un argumento entre llaves.
+fn Tex.raw(mut t: Tex) -> str {
+    while t.at < t.src.len() && is_space(t.src.byte(t.at)) { t.at += 1 }
+    if t.at >= t.src.len() || t.src.byte(t.at) != 123u8 { return "" }
+    let end = t.src.find_from("}", t.at) ?? t.src.len()
+    let text = t.src[t.at + 1..end].clone()
+    t.at = std.num.min(end + 1, t.src.len())
+    text
+}
+
+/// Un argumento entre paréntesis si hace falta para que se entienda.
+fn Tex.wrapped(mut t: Tex, look: Look, depth: u64) {
+    let inner = Tex { src: t.src.clone(), at: t.at }
+    inner.arg(look, depth)
+    t.at = inner.at
+    let text = plain(inner.out)
+    let long = std.text.char_count(text) > 1 && !all_word(text)
+    if long { t.put("(", Look { italic: false, ..look }) }
+    for p in inner.out { if p is .Text { text, look: l } { t.put(text, l) } }
+    if long { t.put(")", Look { italic: false, ..look }) }
+}
+
+fn all_word(s: str) -> bool {
+    for c in std.text.chars(s) { if !(c >= 48u32 && c <= 57u32 || c >= 97u32 && c <= 122u32 || c >= 65u32 && c <= 90u32 || c == 46u32) { return false } }
+    true
+}
+
+fn Tex.one(mut t: Tex, look: Look, depth: u64) {
+    let b = t.src.byte(t.at)
+    let up = Look { italic: false, ..look }
+    if b == 123u8 { t.at += 1; if depth < 40 { t.group(look, depth + 1) }; return }
+    if b == 94u8 || b == 95u8 {
+        t.at += 1
+        if t.src[t.at..t.src.len()].starts_with("\\prime") { t.at += 6; t.put("′", up); return }
+        t.arg(Look { shift: if b == 94u8 { 1 } else { -1 }, ..look }, depth)
+        return
+    }
+    if b == 38u8 { t.at += 1; t.put(" ", up); return }
+    if b == 126u8 { t.at += 1; t.put(" ", up); return }
+    if b == 39u8 { t.at += 1; t.put("′", up); return }
+    if b == 92u8 { t.command(look, depth); return }
+    if is_space(b) {
+        // LaTeX ignora los espacios; alrededor de los signos los pone él.
+        t.at += 1
+        return
+    }
+    let end = t.at + 1
+    while end < t.src.len() && !t.src.is_char_boundary(end) { end += 1 }
+    let sign = t.src[t.at..end].clone()
+    t.at = end
+    match sign {
+        "=" | "+" | "<" | ">" => t.put(" $sign ", up)
+        "-" => {
+            // Delante de algo es un signo; entre dos cosas, una resta.
+            let before = plain(t.out).trim()
+            let unary = before.is_empty() || look.shift != 0 || before.ends_with("(") || before.ends_with("=") || before.ends_with("[") || before.ends_with(",")
+            t.put(if unary { "−" } else { " − " }, up)
+        }
+        "," => t.put(", ", up)
+        "*" => t.put("∗", up)
+        _ => t.put(sign, if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { Look { italic: true, ..look } } else { up })
+    }
+}
+
+fn Tex.command(mut t: Tex, look: Look, depth: u64) {
+    let up = Look { italic: false, ..look }
+    let end = t.at + 1
+    while end < t.src.len() && (t.src.byte(end) >= 65u8 && t.src.byte(end) <= 90u8 || t.src.byte(end) >= 97u8 && t.src.byte(end) <= 122u8) { end += 1 }
+    if end == t.at + 1 {
+        // Un signo: «\{», «\,», «\\».
+        if end >= t.src.len() { t.at = end; return }
+        let stop = end + 1
+        while stop < t.src.len() && !t.src.is_char_boundary(stop) { stop += 1 }
+        let sign = t.src[end..stop].clone()
+        t.at = stop
+        match sign {
+            "\\" => t.out.push(.Break)
+            "," | ":" | ";" | " " => t.put(" ", up)
+            "!" => {}
+            "|" => t.put("‖", up)
+            _ => t.put(sign, up)
+        }
+        return
+    }
+    let name = t.src[t.at + 1..end].clone()
+    t.at = end
+    match name {
+        "frac" | "dfrac" | "tfrac" | "cfrac" => { t.wrapped(look, depth); t.put("/", up); t.wrapped(look, depth) }
+        "binom" => { t.put("(", up); t.arg(look, depth); t.put(" sobre ", up); t.arg(look, depth); t.put(")", up) }
+        "sqrt" => {
+            if t.at < t.src.len() && t.src.byte(t.at) == 91u8 {
+                let shut = t.src.find_from("]", t.at) ?? t.src.len()
+                t.put(t.src[t.at + 1..shut].clone(), Look { shift: 1, ..up })
+                t.at = std.num.min(shut + 1, t.src.len())
+            }
+            t.put("√", up)
+            t.wrapped(look, depth)
+        }
+        "text" | "textrm" | "mathrm" | "operatorname" | "mbox" | "mathsf" | "texttt" => { let words = t.raw(); t.put(words, up) }
+        "textbf" => { let words = t.raw(); t.put(words, Look { bold: true, ..up }) }
+        "mathbf" | "boldsymbol" | "bm" => t.arg(Look { bold: true, ..look }, depth)
+        "mathbb" => { let words = t.raw(); t.put(double_struck(words), up) }
+        "mathcal" | "mathscr" | "mathfrak" | "mathit" => t.arg(look, depth)
+        "hat" | "bar" | "overline" | "vec" | "tilde" | "dot" | "ddot" | "widehat" | "widetilde" => {
+            t.arg(look, depth)
+            t.put(match name { "hat" | "widehat" => "\u{302}", "vec" => "\u{20d7}", "tilde" | "widetilde" => "\u{303}", "dot" => "\u{307}", "ddot" => "\u{308}", _ => "\u{304}" }, Look { italic: true, ..look })
+        }
+        "underbrace" | "overbrace" | "underline" | "boxed" | "displaystyle" | "textstyle" | "limits" | "nolimits" | "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "middle" => {
+            // «\left.» no dibuja nada.
+            if (name == "left" || name == "right") && t.at < t.src.len() && t.src.byte(t.at) == 46u8 { t.at += 1 }
+        }
+        "begin" => { let kind = t.raw(); if kind.contains("matrix") || kind == "array" { if kind == "array" { let _ = t.raw() }; t.put("[", up) } else if kind == "cases" { t.put("{ ", up) } }
+        "end" => { let kind = t.raw(); if kind.contains("matrix") || kind == "array" { t.put("]", up) } }
+        "quad" | "qquad" => t.put("   ", up)
+        "label" | "tag" | "color" => { let _ = t.raw() }
+        _ => {
+            let sign = symbol(name)
+            if sign.is_empty() { t.put(name, up) }
+            else if relation(name) { t.put(" $sign ", up) }
+            else { t.put(sign, up) }
+        }
+    }
+}
+
+fn double_struck(s: str) -> str {
+    match s { "R" => "ℝ", "N" => "ℕ", "Z" => "ℤ", "Q" => "ℚ", "C" => "ℂ", "P" => "ℙ", "E" => "𝔼", _ => s.clone() }
+}
+
+fn relation(name: str) -> bool {
+    match name {
+        "le" | "leq" | "ge" | "geq" | "ne" | "neq" | "approx" | "equiv" | "sim" | "simeq" | "cong" | "propto" | "in" | "notin" | "subset" | "subseteq" | "supset" | "supseteq" | "to" | "rightarrow" | "leftarrow" | "Rightarrow" | "Leftarrow" | "implies" | "iff" | "Leftrightarrow" | "leftrightarrow" | "mapsto" | "pm" | "mp" | "times" | "cdot" | "div" | "cup" | "cap" | "land" | "lor" | "wedge" | "vee" | "mid" | "ll" | "gg" | "perp" | "parallel" | "oplus" | "otimes" | "setminus" => true
+        _ => false
+    }
+}
+
+fn symbol(name: str) -> str {
+    match name {
+        "alpha" => "α", "beta" => "β", "gamma" => "γ", "delta" => "δ", "epsilon" | "varepsilon" => "ε", "zeta" => "ζ", "eta" => "η", "theta" | "vartheta" => "θ", "iota" => "ι", "kappa" => "κ", "lambda" => "λ", "mu" => "μ", "nu" => "ν", "xi" => "ξ", "pi" => "π", "rho" => "ρ", "sigma" => "σ", "tau" => "τ", "upsilon" => "υ", "phi" | "varphi" => "φ", "chi" => "χ", "psi" => "ψ", "omega" => "ω"
+        "Gamma" => "Γ", "Delta" => "Δ", "Theta" => "Θ", "Lambda" => "Λ", "Xi" => "Ξ", "Pi" => "Π", "Sigma" => "Σ", "Phi" => "Φ", "Psi" => "Ψ", "Omega" => "Ω"
+        "sum" => "∑", "prod" => "∏", "int" => "∫", "iint" => "∬", "oint" => "∮", "partial" => "∂", "nabla" => "∇", "infty" => "∞", "forall" => "∀", "exists" => "∃", "nexists" => "∄", "emptyset" | "varnothing" => "∅", "neg" | "lnot" => "¬", "angle" => "∠", "ell" => "ℓ", "hbar" => "ℏ", "Re" => "ℜ", "Im" => "ℑ", "aleph" => "ℵ", "degree" | "circ" => "°", "star" => "⋆", "ast" => "∗", "bullet" => "•", "prime" => "′"
+        "le" | "leq" => "≤", "ge" | "geq" => "≥", "ne" | "neq" => "≠", "approx" => "≈", "equiv" => "≡", "sim" => "∼", "simeq" => "≃", "cong" => "≅", "propto" => "∝", "in" => "∈", "notin" => "∉", "subset" => "⊂", "subseteq" => "⊆", "supset" => "⊃", "supseteq" => "⊇", "ll" => "≪", "gg" => "≫", "perp" => "⊥", "parallel" => "∥", "mid" => "|"
+        "to" | "rightarrow" => "→", "leftarrow" => "←", "Rightarrow" | "implies" => "⇒", "Leftarrow" => "⇐", "iff" | "Leftrightarrow" => "⇔", "leftrightarrow" => "↔", "mapsto" => "↦", "uparrow" => "↑", "downarrow" => "↓"
+        "pm" => "±", "mp" => "∓", "times" => "×", "cdot" => "·", "div" => "÷", "cup" => "∪", "cap" => "∩", "land" | "wedge" => "∧", "lor" | "vee" => "∨", "oplus" => "⊕", "otimes" => "⊗", "setminus" => "∖"
+        "ldots" | "dots" | "cdots" => "…", "vdots" => "⋮", "langle" => "⟨", "rangle" => "⟩", "lfloor" => "⌊", "rfloor" => "⌋", "lceil" => "⌈", "rceil" => "⌉", "lvert" | "rvert" | "vert" => "|", "lVert" | "rVert" | "Vert" => "‖", "lbrace" => "{", "rbrace" => "}"
+        _ => ""
+    }
+}

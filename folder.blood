@@ -1,0 +1,139 @@
+namespace kyorinrin
+
+// Una carpeta abierta: qué documentos tiene y cómo se enseñan, en árbol.
+
+/// shortcut: la carpeta se lee de una vez; con discos de red lentos convendría leerla poco a poco.
+const MAX_DOCS: u64 = 2000
+const MAX_FOLDERS: u64 = 20000
+/// Alto de una fila del árbol.
+const LEAF: f32 = 28.0
+
+/// Una fila: una carpeta o un documento. `path` va desde la carpeta abierta, que es «».
+@derive(Eq)
+pub struct Leaf { path: str, name: str, depth: u64, folder: bool, open: bool = false }
+
+/// Los Markdown de una carpeta y de las que tenga dentro, primero los de cada una. Nada si no es una carpeta.
+/// Se saltan las ocultas, `node_modules` y los enlaces a carpetas, que podrían dar vueltas.
+pub fn scan(root: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let first = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return .None }
+    let out: Vec<str> = []
+    let left = MAX_FOLDERS
+    dig(root, "", move first, mut out, mut left)
+    .Some(out)
+}
+
+fn dig(root: str, under: str, move found: Vec<std.sys.DirEntry>, mut out: Vec<str>, mut left: u64) needs { std.sys.Fs } {
+    let docs: Vec<(str, str)> = []
+    let folders: Vec<(str, str)> = []
+    for e in found {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let low = std.text.lower(e.name)
+        if e.kind == std.sys.FileKind.Dir { if low != "node_modules" { folders.push((low, e.name.clone())) } }
+        else if is_markdown(low) && !low.ends_with(".txt") { docs.push((low, e.name.clone())) }
+    }
+    docs.sort()
+    folders.sort()
+    for d in docs { if out.len() < MAX_DOCS { out.push("$under${d.1}") } }
+    for f in folders {
+        if left == 0 || out.len() >= MAX_DOCS { return }
+        left -= 1
+        // Una carpeta sin permiso no impide ver las demás.
+        let inside = try { std.sys.Fs.list("$root/$under${f.1}")? } catch { std.sys.IoError { .. } => continue }
+        dig(root, "$under${f.1}/", move inside, mut out, mut left)
+    }
+}
+
+/// Las filas que se ven, sin lo que hay dentro de las carpetas cerradas.
+pub fn tree(name: str, files: Vec<str>, closed: Vec<str>) -> Vec<Leaf> {
+    let out: Vec<Leaf> = [Leaf { path: "", name: name.clone(), depth: 0, folder: true, open: !closed.contains("") }]
+    if closed.contains("") { return out }
+    let last: Vec<str> = []
+    for f in files {
+        let parts = f.split("/")
+        let at = ""
+        let same = true
+        let shut = false
+        let chain: Vec<str> = []
+        for i in 0..parts.len() - 1 {
+            at = if i == 0 { parts[0].clone() } else { "$at/${parts[i]}" }
+            chain.push(at.clone())
+            same = same && i < last.len() && last[i] == at
+            if shut { continue }
+            let open = !closed.contains(at)
+            if !same { out.push(Leaf { path: at.clone(), name: parts[i].clone(), depth: i + 1, folder: true, open }) }
+            shut = !open
+        }
+        if !shut { out.push(Leaf { path: f.clone(), name: parts[parts.len() - 1].clone(), depth: parts.len(), folder: false }) }
+        last = move chain
+    }
+    out
+}
+
+/// El documento con el que se abre una carpeta: su README o el primero.
+pub fn cover(files: Vec<str>) -> str {
+    for f in files { if std.text.lower(f) == "readme.md" { return f.clone() } }
+    files[0].clone()
+}
+
+/// Una ruta con «/», sin «.» ni «..» ni barra al final.
+pub fn tidy(path: str) -> str {
+    let out: Vec<str> = []
+    for part in path.replace("\\", "/").split("/") {
+        if part == ".." && out.len() > 1 { let _ = out.pop() ?? "" } else if part != "." && !(part.is_empty() && !out.is_empty()) { out.push(part.clone()) }
+    }
+    std.text.join(out, "/")
+}
+
+/// La ruta de un documento desde la carpeta abierta. Nada si está fuera.
+pub fn State.inside_folder(s: State, path: str) -> Option<str> {
+    if s.folder.is_empty() || path == UNTITLED { return .None }
+    let full = tidy(path)
+    let base = "${s.folder}/"
+    if full.starts_with(base) { .Some(full[base.len()..full.len()].clone()) } else { .None }
+}
+
+/// «desarrollo / guías / instalar.md»; fuera de una carpeta, solo el nombre.
+pub fn State.crumbs(s: State) -> str {
+    let .Some(rel) = s.inside_folder(s.path) else { return s.name() }
+    "${file_name(s.folder)} / ${rel.replace("/", " / ")}"
+}
+
+fn State.replant(mut s: State) {
+    s.leaves = tree(file_name(s.folder), s.files, s.closed)
+    let y = s.tree_y
+    s.climb(y)
+}
+
+/// Lo que queda para el árbol o el índice en la barra lateral.
+pub fn State.list_h(s: State) -> f32 {
+    let used = (if std.os.windows() { 18.0f32 + 34.0 } else { 52.0 }) + 134.0 + 16.0 + 40.0 + 14.0 + 24.0 + (if s.folder.is_empty() { 0.0f32 } else { 38.0 })
+    std.num.max(s.h - used, 40.0)
+}
+
+fn State.climb(mut s: State, y: f32) { s.tree_y = std.num.clamp(y, 0.0, std.num.max(s.leaves.len().to_f32() * LEAF - s.list_h(), 0.0)) }
+
+/// Abre las carpetas que tapan el documento que se lee y lo deja a la vista.
+fn State.point(mut s: State) {
+    let .Some(rel) = s.inside_folder(s.path) else { return }
+    let before = s.closed.len()
+    s.closed.retain { c => !(c.is_empty() || rel.starts_with("$c/")) }
+    if s.closed.len() != before { s.replant() }
+    for i in 0..s.leaves.len() {
+        if s.leaves[i].folder || s.leaves[i].path != rel { continue }
+        let top = i.to_f32() * LEAF
+        let y = std.num.clamp(s.tree_y, top + LEAF - s.list_h(), top)
+        s.climb(y)
+        return
+    }
+}
+
+/// El documento siguiente o el anterior de la carpeta.
+fn State.neighbour(s: State, down: bool) -> Option<str> {
+    let rel = s.inside_folder(s.path) ?? return .None
+    for i in 0..s.files.len() {
+        if s.files[i] != rel { continue }
+        if down && i + 1 < s.files.len() { return .Some("${s.folder}/${s.files[i + 1]}") }
+        if !down && i > 0 { return .Some("${s.folder}/${s.files[i - 1]}") }
+    }
+    .None
+}

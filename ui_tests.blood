@@ -1,0 +1,399 @@
+namespace kyorinrin
+
+// La interfaz sin ventana: tamaños, contraste, teclado, ratón y a dónde llevan los enlaces.
+
+const TALL: str = "# Uno\n\nVe a [dos](#dos) o a [la web](https://example.com/a).\n\n```\nlet x = 1\n```\n\n- [x] hecho\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> [!NOTE]\n> aviso\n\n```mermaid\nflowchart LR\nA{algo} --> B\n```\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\na\n\n## Dos\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n\nb\n"
+
+fn opened(dark: bool, w: f32, h: f32, source: str) -> State needs { ui.engine.HostTextProbe } {
+    let s = State { look: Scheme.new(dark), w, h, still: true }
+    let doc = read(source)
+    let pics: Vec<Loaded> = Vec.filled(doc.pics.len(), Loaded {})
+    s.show("/notas/uno.md", move doc, move pics)
+    s.settle(0)
+    s
+}
+
+/// Lo que el revisor de diseño de Blood encuentra mal.
+fn flaws(s: State, name: str) -> Vec<str> {
+    let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let theme: ui.tokens.Theme = if s.look.dark { .Dark } else { .Light }
+    let found = ui.lint_layout(w, ui.LayoutLintConfig { theme, check_text_below_6pt: true })
+    ui.lint_contrast(w, ui.ContrastConfig { theme }, mut found)
+    let out: Vec<str> = []
+    for f in found { out.push("$name ${s.w}: ${f.rule.slug()} ${f.detail} en ${f.rect.x},${f.rect.y} ${f.rect.w}x${f.rect.h} mide ${f.measured} límite ${f.limit}") }
+    for n in w.a11y.update.nodes { if n.role is .Button && n.label_len == 0u32 { out.push("$name: control sin nombre en ${n.bounds.x},${n.bounds.y}") } }
+    out
+}
+
+test "cada pantalla cabe y se lee en la ventana normal y en la mínima" {
+    provide { HalfText } {
+        let all: Vec<str> = []
+        for dark in [true, false] { for size in [(1120.0f32, 780.0f32), (720.0f32, 460.0f32)] {
+            let s = opened(dark, size.0, size.1, TALL)
+            all.append_move(flaws(s, "documento"))
+            s.history.push(("/notas/otro.md", 0.0))
+            s.apply(.CopyCode { index: 0 })
+            s.apply(.All)
+            all.append_move(flaws(s, "aviso y volver"))
+            s.apply(.End)
+            all.append_move(flaws(s, "final"))
+            s.path = ""
+            all.append_move(flaws(s, "inicio"))
+        } }
+        std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
+    }
+}
+
+fn take(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { ui.engine.HostTextProbe } {
+    s.apply(move m)
+    s.settle(0)
+    let _ = s.trace(0)
+    move c
+}
+
+test "se maneja con el ratón y con el teclado" {
+    provide { HalfText } {
+        let s = opened(true, 1120.0, 780.0, TALL)
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .PageDown }, draw, take)
+        std.r#test.assert_eq("página", s.scroll, s.view_h() - 60.0)
+        w.input_with(mut s, .Key { key: .Home }, draw, take)
+        std.r#test.assert_eq("inicio", s.scroll, 0.0f32)
+        // Arrastrar sobre el título lo elige entero.
+        let t = s.page.texts[0].at
+        let (x, y) = (SIDEBAR + s.left() + t.x, HEADER + MARGIN_TOP + t.y + t.h / 2.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x, y }, draw, take)
+        w.input_with(mut s, .Down { x, y }, draw, take)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x: x + t.w + 20.0, y }, draw, take)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Up { x: x + t.w + 20.0, y }, draw, take)
+        std.r#test.assert_eq("elegido", s.selected(), "Uno")
+        // Tab llega a los enlaces, y Enter los sigue.
+        let reached = false
+        for _ in 0..30u64 {
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key: .Tab }, draw, take)
+            if w.a11y.speak(w.focused()).starts_with("dos") { reached = true; break }
+        }
+        assert reached
+        w.input_with(mut s, .Key { key: .Enter }, draw, take)
+        assert s.scroll > 100.0
+    }
+}
+
+test "clic en un enlace, y la palabra con doble clic" {
+    provide { HalfText } {
+        let s = opened(true, 1120.0, 780.0, TALL)
+        for t in s.page.texts.clone() {
+            if t.link != 2 { continue }
+            let (x, y) = (s.left() + t.at.x + 3.0, MARGIN_TOP + t.at.y + 5.0)
+            assert s.cursor_at(x, y) == ui.PointerCursor.Pointer
+            s.apply(.Press { x, y, clicks: 1u32 })
+            s.apply(.Release { x, y })
+            std.r#test.assert_eq("web", s.open, "https://example.com/a")
+            s.apply(.Press { x, y, clicks: 2u32 })
+            assert s.trace(0)
+            std.r#test.assert_eq("palabra", s.selected(), "la")
+            break
+        }
+        assert !s.open.is_empty()
+    }
+}
+
+test "a dónde lleva cada enlace" {
+    let from = "/notas/uno.md"
+    assert target("#Mi-t%C3%ADtulo", from) == Target.Heading { slug: "Mi-título" }
+    assert target("otra%20nota.md#fin", from) == Target.File { path: "/notas/otra nota.md", slug: "fin" }
+    assert target("../leeme.MD", from) == Target.File { path: "/notas/../leeme.MD", slug: "" }
+    assert target("HTTPS://a.com/x#y", from) == Target.Web { url: "HTTPS://a.com/x#y" }
+    // Nada que pueda ejecutar un programa o salir a la red a escondidas.
+    for bad in ["app.exe", "file:///etc/passwd", "javascript:alert(1)", "//servidor/a.md", "\\\\servidor\\a.md", "smb://x/a.md", "https://a.com/\" & calc", "carpeta"] {
+        std.r#test.assert_msg(target(bad, from) is .Refused { .. }, "«$bad» se abriría")
+    }
+    for bad in ["https://a.com/x.png", "//servidor/x.png", "%5C%5Cservidor%5Cx.png", "data:image/png;base64,AA", ""] { std.r#test.assert_msg(beside(from, bad).is_none(), "«$bad» se leería") }
+    std.r#test.assert_eq("imagen", beside(from, "img/a%20b.png?raw=true") ?? "nada", "/notas/img/a b.png")
+}
+
+test "el texto crece sin perder por dónde se iba, y volver recuerda la altura" {
+    provide { HalfText } {
+        let s = opened(true, 900.0, 500.0, TALL)
+        s.apply(.Go { y: s.page.heads[1].y })
+        let share = s.scroll / s.page.h
+        s.apply(.Zoom { step: 1 })
+        s.settle(0)
+        assert std.f32.abs(s.scroll / s.page.h - share) < 0.02
+        for _ in 0..20u64 { s.apply(.Zoom { step: 1 }) }
+        s.settle(0)
+        assert s.zoom == ZOOMS.len - 1 && s.scroll <= s.reach()
+        let was = s.scroll
+        s.follow("dos.md")
+        std.r#test.assert_eq("carga", s.load.take() ?? "", "/notas/dos.md")
+        s.show("/notas/dos.md", read("corto"), [])
+        s.settle(0)
+        std.r#test.assert_eq("corto", s.scroll, 0.0f32)
+        s.apply(.Back)
+        std.r#test.assert_eq("vuelve", s.load.take() ?? "", "/notas/uno.md")
+        s.show("/notas/uno.md", read(TALL), [])
+        s.settle(0)
+        std.r#test.assert_eq("altura", s.scroll, was)
+    }
+}
+
+test "pegar y cerrar" {
+    provide { HalfText } {
+        let s = opened(true, 900.0, 500.0, TALL)
+        s.apply(.Pasted { text: " \n" })
+        assert s.load.is_none() && s.telling
+        s.apply(.Pasted { text: "# Hola" })
+        std.r#test.assert_eq("carga", s.load.take() ?? "", UNTITLED)
+        s.show(UNTITLED, read(s.pasted), [])
+        s.settle(0)
+        std.r#test.assert_eq("texto", s.page.texts[0].text, "Hola")
+        // No es un archivo: ni va a recientes ni sirve para buscar otros a su lado.
+        assert s.recents.len() == 1 && beside(UNTITLED, "x.png").is_none()
+        s.apply(.Close)
+        s.settle(0)
+        assert s.path.is_empty() && s.page.texts.is_empty() && s.history.is_empty() && s.selected().is_empty()
+        std.r#test.assert_eq("defectos", flaws(s, "cerrado").len(), 0)
+        // Sin documento no hay barra lateral, y no asoma mientras se abre el editor de uno nuevo.
+        std.r#test.assert_eq("ancho", s.pane(), s.w)
+        s.still = false
+        s.apply(.New)
+        s.show(UNTITLED, read(""), [])
+        s.now += 100000000
+        s.apply(.Tick)
+        assert s.part > 0.0 && s.part < 1.0 && s.side() == 0.0
+        s.now += 400000000
+        s.apply(.Tick)
+        s.apply(.Edit)
+        s.now += 400000000
+        s.apply(.Tick)
+        std.r#test.assert_eq("barra", s.side(), SIDEBAR)
+    }
+}
+
+test "editar: se abre, cambia en vivo, y nada se pierde sin preguntar" {
+    provide { HalfText } {
+        let all: Vec<str> = []
+        for dark in [true, false] { for size in [(1120.0f32, 780.0f32), (720.0f32, 460.0f32)] {
+            let s = opened(dark, size.0, size.1, TALL)
+            s.show_source(TALL)
+            s.apply(.Edit)
+            s.settle(0)
+            all.append_move(flaws(s, "editor"))
+            s.apply(.Typed { text: "" })
+            s.retype(read(s.source), [], 0)
+            all.append_move(flaws(s, "editor vacío"))
+        } }
+        std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
+
+        let s = opened(true, 1120.0, 780.0, TALL)
+        s.show_source("\u{feff}# Uno\r\n\r\nhola\r\n")
+        std.r#test.assert_eq("texto", s.source, "# Uno\n\nhola\n")
+        std.r#test.assert_eq("disco", s.encoded(s.source), "\u{feff}# Uno\r\n\r\nhola\r\n")
+        // Se puede volver atrás a mitad de camino, sin saltos.
+        s.still = false
+        s.apply(.Edit)
+        s.now += 180000000
+        s.apply(.Tick)
+        let middle = s.part
+        assert middle > 0.3 && middle < 0.7 && s.divider() > SIDEBAR && s.divider() < s.half()
+        s.apply(.Edit)
+        s.apply(.Tick)
+        std.r#test.assert_eq("sin salto", s.part, middle)
+        s.now += 300000000
+        s.apply(.Tick)
+        assert s.part == 0.0 && s.slide.is_none()
+        // Con cambios, todo lo que los perdería espera la respuesta.
+        s.apply(.Typed { text: "# Dos" })
+        s.retype(read(s.source), [], 0)
+        std.r#test.assert_eq("en vivo", s.page.texts[0].text, "Dos")
+        s.path = "/notas/uno.md"
+        for wish in 0..6u64 {
+            match wish { 0 => s.apply(.Close), 1 => s.apply(.New), 2 => s.apply(.Next { down: true }), 3 => s.apply(.Load { path: "/x.md" }), 4 => s.apply(.Pasted { text: "x" }), _ => s.apply(.Follow { to: "otro.md" }) }
+            std.r#test.assert_msg(s.pending.is_some() && s.load.is_none() && !s.quit && s.source == "# Dos", "se perdería: $wish")
+            s.pending = .None
+        }
+        s.apply(.Typed { text: "# Uno\n\nhola\n" })
+        assert !s.dirty
+        s.apply(.Close)
+        assert s.pending.is_none() && s.path.is_empty() && s.source.is_empty()
+    }
+}
+
+test "cada línea del editor cae donde se lee" {
+    provide { HalfText } {
+        let s = opened(true, 1120.0, 780.0, TALL)
+        s.show_source(TALL)
+        std.r#test.assert_eq("títulos", s.titles.len(), 2)
+        std.r#test.assert_eq("Dos", s.height_of(s.titles[1].0.to_f32()), s.page.heads[1].y + MARGIN_TOP)
+        assert std.f32.abs(s.line_at(s.height_of(20.0)) - 20.0) < 0.05
+        s.accompany(10000.0, 1.0)
+        std.r#test.assert_eq("final con final", s.scroll, s.reach())
+        s.reveal(0.0)
+        std.r#test.assert_eq("lo escrito se ve", s.scroll, 0.0f32)
+        std.r#test.assert_eq("código", title_lines("```\n# no\n```\n# sí\n#no").len(), 1)
+        // Un título en HTML en medio no descoloca a los siguientes.
+        let h = opened(true, 1120.0, 780.0, "# A\n\n<h3>B</h3>\n\nx\n\n## *C* d\n")
+        h.show_source("# A\n\n<h3>B</h3>\n\nx\n\n## *C* d\n")
+        std.r#test.assert_eq("tras HTML", h.height_of(6.0), h.page.heads[2].y + MARGIN_TOP)
+    }
+}
+
+test "tamaño de un SVG" {
+    assert svg_size("<svg width=\"20px\" height='10'>") == (20.0, 10.0)
+    assert svg_size("<?xml?><svg viewBox=\"0 0 40 20\" width=\"80\">") == (80.0, 40.0)
+    assert svg_size("nada") == (300.0, 150.0)
+}
+
+test "un aviso espera a quien lo lee" {
+    provide { HalfText } {
+        let s = opened(true, 900.0, 500.0, TALL)
+        s.done("Copiado")
+        let short = s.linger()
+        assert !s.alarm && short >= 2000
+        s.tell("Este archivo no está en UTF-8: aquí solo se puede leer.")
+        assert s.alarm && s.linger() > short && s.linger() <= 6000
+        // La cuenta de uno anterior no se lleva el nuevo.
+        s.apply(.Expire { id: s.notices - 1 })
+        assert s.telling
+        // Con el puntero encima no se va; al salir empieza otra cuenta.
+        s.apply(.Hold { on: true })
+        s.apply(.Expire { id: s.notices })
+        assert s.telling
+        let before = s.notices
+        s.apply(.Hold { on: false })
+        assert s.notices == before + 1
+        s.apply(.Expire { id: s.notices })
+        assert !s.telling
+        s.done("Copiado")
+        s.apply(.Dismiss)
+        assert !s.telling && !s.held
+        std.r#test.assert_eq("defectos", flaws(s, "sin aviso").len(), 0)
+        s.tell("No se pudo abrir «un nombre muy largo que no cabe de ninguna manera en una ventana de este ancho tan corto, ni por asomo.md».")
+        std.r#test.assert_eq("defectos con aviso", flaws(s, "aviso").len(), 0)
+    }
+}
+
+test "una carpeta: qué se encuentra y en qué orden" {
+    provide { std.sys.MemFs } {
+        for d in ["/d/guias/pasos", "/d/vacia", "/d/node_modules/x", "/d/.git"] { std.sys.Fs.make_dir_all(d) ?? () }
+        for f in ["/d/zeta.md", "/d/Alfa.md", "/d/foto.png", "/d/notas.txt", "/d/guias/uno.MD", "/d/guias/pasos/dos.markdown", "/d/node_modules/x/no.md", "/d/.git/no.md"] { std.sys.Fs.write(f, [120u8]) ?? () }
+        let files = scan("/d") ?? []
+        std.r#test.assert_eq("encontrados", std.text.join(files, " "), "Alfa.md zeta.md guias/uno.MD guias/pasos/dos.markdown")
+        assert scan("/d/Alfa.md").is_none() && scan("/nada").is_none() && (scan("/d/vacia") ?? ["x"]).is_empty()
+        std.r#test.assert_eq("portada", cover(files), "Alfa.md")
+        std.r#test.assert_eq("README", cover(["a.md", "sub/README.md", "Readme.md"]), "Readme.md")
+        std.r#test.assert_eq("ruta", tidy("/d/guias/../Alfa.md"), "/d/Alfa.md")
+        std.r#test.assert_eq("Windows", tidy("C:\\d\\./x\\"), "C:/d/x")
+        let shown = tree("d", files, ["guias/pasos"])
+        std.r#test.assert_eq("árbol", std.text.join(["${l.depth}${l.name}" for l in shown], " "), "0d 1Alfa.md 1zeta.md 1guias 2uno.MD 2pasos")
+        std.r#test.assert_eq("cerrada", tree("d", files, [""]).len(), 1)
+    }
+}
+
+test "se recorre una carpeta, también con miles de documentos" {
+    provide { HalfText } {
+        let all: Vec<str> = []
+        for dark in [true, false] { for size in [(1120.0f32, 780.0f32), (720.0f32, 460.0f32)] {
+            let s = opened(dark, size.0, size.1, TALL)
+            s.enter("/notas/", ["uno.md", "guías/un nombre larguísimo que no cabe de ninguna manera.md", "guías/a/b/c/d/e/f/g/hondo.md"])
+            s.show("/notas/uno.md", read(TALL), [])
+            s.settle(0)
+            // La sangría del árbol no es un botón descentrado.
+            for f in flaws(s, "archivos") { if !f.contains("pill_pad_asymmetry") { all.push(f.clone()) } }
+            s.apply(.Outline { on: true })
+            all.append_move(flaws(s, "índice"))
+        } }
+        std.r#test.assert_eq("defectos: ${std.text.join(all, "; ")}", all.len(), 0)
+
+        let s = opened(true, 1120.0, 780.0, TALL)
+        let files: Vec<str> = []
+        for i in 0..2000u64 { files.push("sub/${1000 + i}.md") }
+        s.enter("/notas/", move files)
+        std.r#test.assert_eq("reciente", s.recents[0], "/notas/")
+        s.show("/notas/x/../sub/2500.md", read(TALL), [])
+        s.settle(0)
+        // Se abre a la vista, y los documentos de la carpeta no llenan los recientes.
+        assert s.tree_y > 0.0 && s.recents.len() == 2
+        std.r#test.assert_eq("dónde está", s.crumbs(), "notas / sub / 2500.md")
+        let w = ui.Scene.open<Msg>(4096, s.w, s.h)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let was = s.tree_y
+        let (x, y) = (120.0f32, 400.0f32)
+        w.input_with(mut s, .Wheel { x, y, dy: -56.0 }, draw, take)
+        std.r#test.assert_eq("rueda", s.tree_y, was - 56.0)
+        std.r#test.assert_eq("la hoja no se mueve", s.scroll, 0.0f32)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x, y }, draw, take)
+        w.input_with(mut s, .Down { x, y }, draw, take)
+        w.input_with(mut s, .Up { x, y }, draw, take)
+        assert (s.load.take() ?? "").starts_with("/notas/sub/")
+        s.apply(.Next { down: true })
+        std.r#test.assert_eq("siguiente", s.load.take() ?? "", "/notas/sub/2501.md")
+        s.apply(.Fold { path: "sub" })
+        assert s.leaves.len() == 2 && s.tree_y == 0.0
+        s.apply(.Close)
+        assert s.folder.is_empty() && s.leaves.is_empty() && s.nav() == 0.0
+    }
+}
+
+test "lo que no se guardó se recupera" {
+    provide { HalfText } {
+        let s = opened(true, 1120.0, 780.0, TALL)
+        s.show_source("\u{feff}# Añó\r\n")
+        assert !s.unsafe_text()
+        s.apply(.Typed { text: "# Dos\n10 20 30\n" })
+        assert s.unsafe_text()
+        let (path, base, text) = undraft(s.draft()) ?? ("", "", "")
+        std.r#test.assert_eq("documento", path, "/notas/uno.md")
+        std.r#test.assert_eq("disco", base, "\u{feff}# Añó\r\n")
+        std.r#test.assert_eq("texto", text, "# Dos\n10 20 30\n")
+        let whole = s.draft()
+        for bad in ["", "x", "1 2\nabc", "0 1 1\nab", "9 9 9\nabc", whole[0..whole.len() - 1].clone()] { std.r#test.assert_msg(undraft(bad).is_none(), "«$bad» valdría") }
+        // Salir no pregunta: hay copia.
+        s.apply(.Quit)
+        assert s.quit && s.pending.is_none()
+        // Lo pegado tampoco es un archivo; la bienvenida se puede perder.
+        s.show(UNTITLED, read("x"), [])
+        s.show_source("x")
+        assert !s.dirty && s.unsafe_text()
+        s.tour = true
+        assert !s.unsafe_text() && s.name() == "Bienvenida"
+        s.apply(.Close)
+        assert !s.tour && !s.unsafe_text()
+    }
+}
+
+test "la copia se escribe al parar, y se borra al guardar" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = State { look: Scheme.new(true), path: "/a.md", source: "b", saved: "a", dirty: true, editing: true, version: 1 }
+        let g = Guard {}
+        assert protect(s, mut g, "/d") && !g.kept
+        s.quit = true
+        assert protect(s, mut g, "/d") && g.kept && (std.sys.Fs.exists("/d/sin-guardar.txt") ?? false)
+        s.dirty = false
+        s.version = 2
+        assert protect(s, mut g, "/d") && !(std.sys.Fs.exists("/d/sin-guardar.txt") ?? true)
+        assert first_time("/d") && !first_time("/d")
+    }
+}
+
+test "la bienvenida se lee entera" {
+    provide { HalfText } {
+        for size in [(1120.0f32, 780.0f32), (720.0f32, 460.0f32)] {
+            let s = opened(true, size.0, size.1, tour())
+            std.r#test.assert_eq("defectos: ${std.text.join(flaws(s, "bienvenida"), "; ")}", flaws(s, "bienvenida").len(), 0)
+        }
+    }
+}

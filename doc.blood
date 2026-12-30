@@ -1,0 +1,99 @@
+namespace kyorinrin
+
+// Lo que dice un documento, ya sin sintaxis de Markdown.
+
+/// Cómo se ve un trozo de texto.
+@derive(Copy, Eq)
+pub struct Look {
+    bold: bool = false
+    italic: bool = false
+    strike: bool = false
+    under: bool = false
+    code: bool = false
+    mark: bool = false
+    /// 1 sube, -1 baja.
+    shift: i8 = 0
+    /// Posición en `Doc.links` más uno; cero si no es un enlace.
+    link: u64 = 0
+}
+
+pub enum Piece {
+    Text { text: str, look: Look }
+    Break
+    Math { src: str }
+    /// Fórmula en su propia línea.
+    Display { src: str }
+    Pic { pic: u64, link: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum Side { Left, Center, Right }
+
+@derive(Copy, Eq)
+pub enum Alert { Note, Tip, Important, Warning, Caution }
+
+@derive(Copy, Eq)
+pub enum Marker { None, Bullet, Number { n: u64 }, Task { done: bool } }
+
+pub enum Body {
+    Para { pieces: Vec<Piece>, side: Side }
+    Heading { level: u64, pieces: Vec<Piece>, side: Side, slug: str }
+    Code { lang: str, text: str }
+    Math { src: str }
+    /// La primera fila es la cabecera si `head`.
+    Table { rows: Vec<Vec<Vec<Piece>>>, sides: Vec<Side>, head: bool }
+    Alert { kind: Alert, title: str }
+    Rule
+}
+
+@derive(Copy, Eq)
+pub enum Frame { Quote { id: u64 }, List }
+
+pub struct Block {
+    body: Body
+    frames: Vec<Frame> = []
+    marker: Marker = .None
+    /// Pegado al anterior: elementos de una lista sin líneas en blanco.
+    tight: bool = false
+}
+
+pub struct Pic {
+    src: str
+    alt: str
+    /// Ancho pedido en puntos; cero si no dice.
+    w: f32 = 0.0
+}
+
+pub struct Doc {
+    blocks: Vec<Block> = []
+    links: Vec<str> = []
+    pics: Vec<Pic> = []
+    /// El aviso de cada cita, si lo es.
+    quotes: Vec<Option<Alert>> = []
+}
+
+/// El texto corrido de unos trozos.
+pub fn plain(pieces: Vec<Piece>) -> str {
+    let out = ""
+    for p in pieces {
+        match p {
+            .Text { text, .. } => out.push(text)
+            .Break => out.push(" ")
+            .Math { src } => out.push(src)
+            .Display { src } => out.push(src)
+            .Pic { .. } => {}
+        }
+    }
+    out
+}
+
+/// El ancla de un título, como la arma GitHub.
+pub fn slug(title: str) -> str {
+    let out = ""
+    for c in std.text.chars(title) {
+        if c == 32u32 { out.push("-") }
+        else if c >= 65u32 && c <= 90u32 { out.push_char(std.text.Char(c + 32u32)) }
+        else if c >= 97u32 && c <= 122u32 || c >= 48u32 && c <= 57u32 || c == 45u32 || c == 95u32 || c > 0xbfu32 && !(c >= 0x2000u32 && c < 0x3000u32) && c < 0x1f000u32 { out.push_char(c) }
+    }
+    out
+}

@@ -1,0 +1,617 @@
+namespace kyorinrin
+
+// Reparte un documento en una columna: qué se pinta y dónde. Nada de esto depende de la ventana ni del desplazamiento.
+
+pub const ITALIC: u8 = 16u8
+pub const BOLD_ITALIC: u8 = 17u8
+const MONO: u8 = ui.FACE_MONO
+const REGULAR: u8 = ui.FACE_REGULAR
+const MEDIUM: u8 = ui.FACE_MEDIUM
+const SEMIBOLD: u8 = ui.FACE_SEMIBOLD
+
+/// Lo que va entre este texto y el anterior al copiar.
+@derive(Copy, Eq)
+pub enum Join { None, Space, Tab, Line, Block }
+
+pub struct Text {
+    at: ui.Rect
+    text: str
+    size: f32
+    face: u8
+    color: ui.Color
+    /// Posición en `Doc.links` más uno.
+    link: u64 = 0
+    join: Join = .None
+    /// Rótulos de diagramas y marcas de lista: no se seleccionan.
+    free: bool = false
+}
+
+@derive(Copy)
+pub struct Fill { at: ui.Rect, color: ui.Color, radius: f32 = 0.0, border_w: f32 = 0.0, border: ui.Color = ui.Color.clear() }
+
+@derive(Copy)
+pub struct Stroke { kind: mermaid.StrokeKind, a: ui.canvas.Pt, c: ui.canvas.Pt, b: ui.canvas.Pt, color: ui.Color, width: f32, dash: f32 = 0.0, duty: f32 = 0.5, round: bool = true }
+
+@derive(Copy)
+pub struct Tri { a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, color: ui.Color, flags: u32 = 0u32 }
+
+@derive(Copy)
+pub struct Shot { at: ui.Rect, pic: u64, link: u64 }
+
+pub struct CodeBox { at: ui.Rect, text: str }
+pub struct Head { level: u64, text: str, slug: str, y: f32 }
+/// Lo que oye quien usa un lector de pantalla.
+pub struct Say { at: ui.Rect, text: str, heading: bool }
+
+pub struct Page {
+    texts: Vec<Text> = []
+    fills: Vec<Fill> = []
+    strokes: Vec<Stroke> = []
+    tris: Vec<Tri> = []
+    shots: Vec<Shot> = []
+    codes: Vec<CodeBox> = []
+    heads: Vec<Head> = []
+    says: Vec<Say> = []
+    h: f32 = 0.0
+}
+
+/// Una imagen del documento: su tamaño en puntos y, si se pudo leer, su textura.
+@derive(Copy)
+pub struct Loaded { w: f32 = 0.0, h: f32 = 0.0, id: ui.ImageId = ui.ImageId.none() }
+
+/// Cómo se escribe un párrafo.
+@derive(Copy)
+struct Set { size: f32, lead: f32, bold: bool = false, color: ui.Color }
+
+struct Atom {
+    text: str
+    look: Look
+    w: f32
+    h: f32 = 0.0
+    space: bool = false
+    end: bool = false
+    /// Pegado al anterior: no se parte la línea entre los dos.
+    glue: bool = false
+    /// Aire a cada lado: el fondo del código.
+    before: f32 = 0.0
+    after: f32 = 0.0
+    pic: Option<u64> = .None
+}
+
+struct Opened { frame: Frame, x: f32, y: f32, slot: u64, alert: Option<Alert> }
+
+struct Flow {
+    page: Page = Page {}
+    links: Vec<str>
+    names: Vec<str>
+    pics: Vec<Loaded>
+    look: Scheme
+    zoom: f32
+    host: u64
+    y: f32 = 0.0
+    x: f32 = 0.0
+    right: f32
+    known: Map<u64, f32> = Map.new()
+    opened: Vec<Opened> = []
+}
+
+const LIST: f32 = 26.0
+const QUOTE: f32 = 18.0
+const PAD: f32 = 16.0
+
+pub fn layout(doc: Doc, pics: Vec<Loaded>, look: Scheme, zoom: f32, width: f32, host: u64) -> Page needs { ui.engine.HostTextProbe } {
+    let names: Vec<str> = []
+    for p in doc.pics { names.push(if p.alt.trim().is_empty() { std.path.file_name(p.src) ?? p.src.clone() } else { p.alt.trim() }) }
+    let f = Flow { links: doc.links.clone(), names: move names, pics: pics.clone(), look, zoom, host, right: width }
+    let i: u64 = 0
+    while i < doc.blocks.len() {
+        let b = doc.blocks[i]
+        let gap = if i == 0 { 0.0 } else if b.tight && doc.blocks[i - 1].tight && !another(doc.blocks[i - 1], b) { 5.0 } else { std.num.max(after(doc.blocks[i - 1].body), before(b.body)) } * zoom
+        f.frame(b.frames, doc.quotes, gap)
+        f.block(b)
+        i += 1
+    }
+    f.frame([], doc.quotes, 0.0)
+    f.page.h = f.y
+    move f.page
+}
+
+/// Dos listas seguidas de distinta clase, no dos elementos de la misma.
+fn another(a: Block, b: Block) -> bool {
+    a.frames.len() == b.frames.len() && match a.marker { .Bullet => b.marker is .Number { .. } | .Task { .. }, .Number { .. } => b.marker is .Bullet | .Task { .. }, .Task { .. } => b.marker is .Bullet | .Number { .. }, .None => false }
+}
+
+fn before(b: Body) -> f32 {
+    match b { .Heading { level, .. } => if level <= 2 { 38.0 } else if level == 3 { 30.0 } else { 24.0 }, .Rule => 28.0, .Code { .. } | .Table { .. } | .Math { .. } => 18.0, _ => 14.0 }
+}
+
+fn after(b: Body) -> f32 {
+    match b { .Heading { level, .. } => if level <= 2 { 14.0 } else { 9.0 }, .Rule => 28.0, .Code { .. } | .Table { .. } | .Math { .. } => 18.0, .Alert { .. } => 5.0, _ => 14.0 }
+}
+
+/// Cierra las citas y listas que acabaron y abre las que empiezan.
+fn Flow.frame(mut f: Flow, frames: Vec<Frame>, quotes: Vec<Option<Alert>>, gap: f32) {
+    let same: u64 = 0
+    while same < f.opened.len() && same < frames.len() && f.opened[same].frame == frames[same] { same += 1 }
+    while f.opened.len() > same {
+        let o = f.opened.pop() ?? break
+        f.x = o.x
+        if o.frame is .Quote { .. } {
+            if o.alert is .Some(kind) {
+                f.y += 13.0
+                f.right += PAD
+                let tint = f.look.hue(alert_hue(kind))
+                f.page.fills[o.slot] = Fill { at: ui.Rect.new(o.x, o.y, f.right - o.x, f.y - o.y), color: over(f.look.surface, tint, 0.09), radius: 10.0, border_w: 1.0, border: over(f.look.surface, tint, 0.24) }
+            } else {
+                f.page.fills[o.slot] = Fill { at: ui.Rect.new(o.x, o.y, 2.0, f.y - o.y), color: f.look.outline, radius: 1.0 }
+            }
+        }
+    }
+    f.y += gap
+    for i in same..frames.len() {
+        let frame = frames[i]
+        let alert: Option<Alert> = match frame { .Quote { id } => quotes[id], .List => .None }
+        f.opened.push(Opened { frame, x: f.x, y: f.y, slot: f.page.fills.len(), alert })
+        match frame {
+            .List => f.x += LIST
+            .Quote { .. } => {
+                f.page.fills.push(Fill { at: ui.Rect.new(0.0, 0.0, 0.0, 0.0), color: ui.Color.clear() })
+                if alert.is_some() { f.x += PAD; f.right -= PAD; f.y += 13.0 } else { f.x += QUOTE }
+            }
+        }
+    }
+}
+
+pub fn alert_hue(a: Alert) -> Hue { match a { .Note => .Blue, .Tip => .Green, .Important => .Purple, .Warning => .Amber, .Caution => .Red } }
+pub fn alert_name(a: Alert) -> str { match a { .Note => "Nota", .Tip => "Consejo", .Important => "Importante", .Warning => "Atención", .Caution => "Cuidado" } }
+
+fn Flow.body_set(f: Flow) -> Set {
+    // Dentro de una cita el texto va un punto más bajo.
+    let quoted = false
+    for o in f.opened { if o.frame is .Quote { .. } && o.alert.is_none() { quoted = true } }
+    Set { size: 15.5 * f.zoom, lead: 25.0 * f.zoom, color: if quoted { over(f.look.muted, f.look.text, 0.35) } else { f.look.text } }
+}
+
+fn Flow.block(mut f: Flow, b: Block) needs { ui.engine.HostTextProbe } {
+    let from = f.y
+    let first = f.page.texts.len()
+    let normal = f.body_set()
+    let spoken_text = ""
+    let heading = false
+    match b.body {
+        .Para { pieces, side } => {
+            f.mark(b, normal)
+            let (x, y, w) = (f.x, f.y, f.right - f.x)
+            f.y += std.num.max(f.prose(pieces, x, y, w, normal, side, .Block), if b.marker == Marker.None { 0.0 } else { normal.lead })
+        }
+        .Heading { level, pieces, side, slug: name } => {
+            let (size, lead) = match level { 1 => (29.0f32, 36.0f32), 2 => (22.0f32, 29.0f32), 3 => (18.0f32, 25.0f32), 4 => (15.5f32, 23.0f32), _ => (14.0f32, 21.0f32) }
+            let set = Set { size: size * f.zoom, lead: lead * f.zoom, bold: true, color: if level >= 5 { f.look.muted } else { f.look.text } }
+            f.mark(b, set)
+            let (x, y, w) = (f.x, f.y, f.right - f.x)
+            let title = plain(pieces).trim()
+            f.y += f.prose(pieces, x, y, w, set, side, .Block)
+            f.page.heads.push(Head { level, text: title, slug: name.clone(), y: from })
+            heading = true
+        }
+        .Code { lang, text } => {
+            f.mark(b, normal)
+            if std.text.ascii_lower_str(lang.clone()) == "mermaid" { f.mermaid(text) } else { f.code(lang, text) }
+        }
+        .Math { src } => {
+            f.mark(b, normal)
+            let set = Set { size: 18.0 * f.zoom, lead: 32.0 * f.zoom, color: f.look.text }
+            let (x, y, w) = (f.x, f.y, f.right - f.x)
+            f.y += f.prose(tex(src, Look {}), x, y, w, set, .Center, .Block)
+        }
+        .Table { rows, sides, head } => { f.mark(b, normal); f.table(rows, sides, head) }
+        .Alert { kind, title } => {
+            let set = Set { size: 14.0 * f.zoom, lead: 22.0 * f.zoom, bold: true, color: f.look.hue(alert_hue(kind)) }
+            let shown = if title.is_empty() { alert_name(kind) } else { title.clone() }
+            let (x, y, w) = (f.x, f.y, f.right - f.x)
+            f.y += f.prose([Piece.Text { text: shown, look: Look {} }], x, y, w, set, .Left, .Block)
+        }
+        .Rule => {
+            f.page.fills.push(Fill { at: ui.Rect.new(f.x, f.y, f.right - f.x, 1.0), color: over(f.look.hairline, f.look.text, 0.12) })
+            f.y += 1.0
+        }
+    }
+    for i in first..f.page.texts.len() {
+        let t = f.page.texts[i]
+        if i > first && t.join != Join.None { spoken_text.push(" ") }
+        spoken_text.push(t.text)
+    }
+    if !spoken_text.trim().is_empty() { f.page.says.push(Say { at: ui.Rect.new(f.x, from, f.right - f.x, f.y - from), text: spoken_text, heading }) }
+}
+
+/// Punto, número o casilla a la izquierda de un elemento.
+fn Flow.mark(mut f: Flow, b: Block, set: Set) needs { ui.engine.HostTextProbe } {
+    let mid = f.y + set.lead / 2.0
+    match b.marker {
+        .None => {}
+        .Bullet => {
+            let depth: u64 = 0
+            for o in f.opened { if o.frame is .List { depth += 1 } }
+            let r = 2.6 * f.zoom
+            let at = ui.Rect.new(f.x - 13.0 - r, mid - r, 2.0 * r, 2.0 * r)
+            f.page.fills.push(if depth % 2 == 1 { Fill { at, color: f.look.muted, radius: r } } else { Fill { at, color: ui.Color.clear(), radius: r, border_w: 1.2, border: f.look.muted } })
+        }
+        .Number { n } => {
+            let text = "$n."
+            let size = set.size * 0.94
+            let w = f.width(text, size, REGULAR)
+            f.put(text, f.x - 8.0 - w, mid, size, REGULAR, f.look.muted, .None, 0, true)
+        }
+        .Task { done } => {
+            let side = 15.0 * f.zoom
+            let at = ui.Rect.new(f.x - 6.0 - side, mid - side / 2.0, side, side)
+            f.page.fills.push(if done { Fill { at, color: f.look.action, radius: 4.0 } } else { Fill { at, color: ui.Color.clear(), radius: 4.0, border_w: 1.5, border: f.look.outline } })
+            if done {
+                let (a, b, c) = (ui.canvas.Pt.new(at.x + side * 0.27, at.y + side * 0.53), ui.canvas.Pt.new(at.x + side * 0.43, at.y + side * 0.69), ui.canvas.Pt.new(at.x + side * 0.74, at.y + side * 0.34))
+                f.page.strokes.push(Stroke { kind: .Line, a, c: a, b, color: f.look.on_action, width: 1.7 })
+                f.page.strokes.push(Stroke { kind: .Line, a: b, c: b, b: c, color: f.look.on_action, width: 1.7 })
+            }
+        }
+    }
+}
+
+/// Ancho de un texto en una línea. Cada palabra se mide una vez.
+fn Flow.width(mut f: Flow, text: str, size: f32, face: u8) -> f32 needs { ui.engine.HostTextProbe } {
+    if text.is_empty() { return 0.0 }
+    let key = std.hash.xxh64(text, (size * 64.0).to_u64() * 256 + face.to_u64())
+    let old = f.known.get(key) ?? -1.0
+    if old >= 0.0 { return old }
+    let w = ui.engine.HostTextProbe.measure(f.host, text, size, face.to_u32())
+    f.known.insert(key, w)
+    w
+}
+
+/// Una línea de texto centrada en la altura `mid`.
+fn Flow.put(mut f: Flow, text: str, x: f32, mid: f32, size: f32, face: u8, color: ui.Color, join: Join, link: u64, free: bool) needs { ui.engine.HostTextProbe } {
+    let w = f.width(text, size, face)
+    let h = size * 1.3
+    f.page.texts.push(Text { at: ui.Rect.new(x, mid - h / 2.0, w, h), text: text.clone(), size, face, color, link, join, free })
+}
+
+fn face_of(look: Look, set: Set) -> u8 {
+    if look.code { return MONO }
+    let bold = look.bold || set.bold
+    if look.italic { if bold { BOLD_ITALIC } else { ITALIC } } else if bold { SEMIBOLD } else { REGULAR }
+}
+
+fn size_of(look: Look, set: Set) -> f32 { set.size * (if look.code { 0.875 } else { 1.0 }) * (if look.shift != 0 { 0.72 } else { 1.0 }) }
+
+/// Los ideogramas no llevan espacios: la línea se puede partir entre dos.
+fn wide(c: u32) -> bool { c >= 0x2e80u32 && c < 0xfe00u32 || c >= 0x20000u32 && c < 0x40000u32 }
+
+fn Flow.atoms(mut f: Flow, pieces: Vec<Piece>, set: Set, w: f32) -> Vec<Atom> needs { ui.engine.HostTextProbe } {
+    let out: Vec<Atom> = []
+    for p in pieces {
+        match p {
+            .Break => out.push(Atom { text: "", look: Look {}, w: 0.0, end: true })
+            .Math { src } | .Display { src } => for m in tex(src, Look {}) { if m is .Text { text, look } { f.split(text, look, set, w, mut out) } else { out.push(Atom { text: " ", look: Look {}, w: 4.0, space: true }) } }
+            .Text { text, look } => f.split(text, look, set, w, mut out)
+            .Pic { pic, link } => {
+                let shot = f.pics[pic]
+                let look = Look { link }
+                if shot.w > 0.0 {
+                    let scale = std.num.min(w / shot.w, 1.0)
+                    out.push(Atom { text: "", look, w: shot.w * scale, h: shot.h * scale, pic: .Some(pic) })
+                } else {
+                    // Sin imagen, su nombre en una etiqueta.
+                    let name = f.names[pic].clone()
+                    let size = 12.0 * f.zoom
+                    let room = std.num.min(f.width(name, size, MEDIUM) + 18.0, w)
+                    out.push(Atom { text: name, look, w: room, h: 22.0 * f.zoom, pic: .Some(pic) })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parte un texto en palabras y espacios.
+fn Flow.split(mut f: Flow, text: str, look: Look, set: Set, w: f32, mut out: Vec<Atom>) needs { ui.engine.HostTextProbe } {
+    let (size, face) = (size_of(look, set), face_of(look, set))
+    let first = out.len()
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 32u8 || text.byte(i) == 10u8 {
+            let end = i
+            while end < text.len() && (text.byte(end) == 32u8 || text.byte(end) == 10u8) { end += 1 }
+            // En el código se respetan todos los espacios.
+            let gap = if look.code { text[i..end].clone().replace("\n", " ") } else { " " }
+            let room = f.width(gap, size, face)
+            out.push(Atom { text: gap, look, w: room, space: true })
+            i = end
+            continue
+        }
+        let end = i
+        while end < text.len() && text.byte(end) != 32u8 && text.byte(end) != 10u8 {
+            let step = end + std.text.scalar_len(text.byte(end))
+            let cjk = wide(std.text.scalar_at(text, end))
+            if cjk && end > i { break }
+            end = std.num.min(step, text.len())
+            if cjk { break }
+        }
+        let word = text[i..end].clone()
+        let room = f.width(word, size, face)
+        let glue = !out.is_empty() && !out[out.len() - 1].space && !wide(std.text.scalar_at(text, i))
+        if room > w - 8.0 { f.chop(word, look, size, face, w - 8.0, mut out) } else { out.push(Atom { text: word, look, w: room, glue }) }
+        i = end
+    }
+    if look.code && out.len() > first {
+        let last = out.len() - 1
+        out[first].before = 4.0
+        out[last].after = 4.0
+    }
+}
+
+/// Una palabra más ancha que la columna se parte por letras.
+fn Flow.chop(mut f: Flow, word: str, look: Look, size: f32, face: u8, w: f32, mut out: Vec<Atom>) needs { ui.engine.HostTextProbe } {
+    let from: u64 = 0
+    let i: u64 = 0
+    let used: f32 = 0.0
+    while i < word.len() {
+        let next = std.num.min(i + std.text.scalar_len(word.byte(i)), word.len())
+        let step = f.width(word[i..next].clone(), size, face)
+        if used + step > w && i > from { out.push(Atom { text: word[from..i].clone(), look, w: used }); from = i; used = 0.0 }
+        used += step
+        i = next
+    }
+    out.push(Atom { text: word[from..word.len()].clone(), look, w: used })
+}
+
+fn Atom.span(a: Atom) -> f32 { a.before + a.w + a.after }
+
+/// Escribe un párrafo y devuelve su altura.
+fn Flow.prose(mut f: Flow, pieces: Vec<Piece>, x: f32, y: f32, w: f32, set: Set, side: Side, join: Join) -> f32 needs { ui.engine.HostTextProbe } {
+    let atoms = f.atoms(pieces, set, w)
+    let top = y
+    let i: u64 = 0
+    let next = join
+    while i < atoms.len() {
+        while i < atoms.len() && atoms[i].space { i += 1 }
+        if i >= atoms.len() { break }
+        let from = i
+        let used: f32 = 0.0
+        let done = false
+        while i < atoms.len() && !done {
+            if atoms[i].end { i += 1; done = true; break }
+            // Lo que va pegado cabe entero o baja entero.
+            let end = i + 1
+            let room = atoms[i].span()
+            while end < atoms.len() && atoms[end].glue && !atoms[i].space { room += atoms[end].span(); end += 1 }
+            if used + room > w + 0.5 && i > from {
+                if !atoms[i].space { break }
+                i = end
+                break
+            }
+            if used + room > w + 0.5 && end > i + 1 {
+                // Pegado y más ancho que la columna: se parte donde se pueda.
+                while i < end && used + atoms[i].span() <= w + 0.5 { used += atoms[i].span(); i += 1 }
+                if i == from { i += 1 }
+                break
+            }
+            used += room
+            i = end
+        }
+        top += f.line(atoms, from, i, x, top, w, set, side, next)
+        next = if done { .Line } else if i > 0 && atoms[i - 1].space || i < atoms.len() && atoms[i].space { .Space } else if i < atoms.len() && !atoms[i].glue { .Space } else { .None }
+    }
+    top - y
+}
+
+fn Flow.line(mut f: Flow, atoms: Vec<Atom>, from: u64, to: u64, x: f32, y: f32, w: f32, set: Set, side: Side, join: Join) -> f32 needs { ui.engine.HostTextProbe } {
+    let end = to
+    while end > from && (atoms[end - 1].space || atoms[end - 1].end) { end -= 1 }
+    if end == from { return set.lead }
+    let used: f32 = 0.0
+    let h = set.lead
+    for i in from..end {
+        used += atoms[i].span()
+        if atoms[i].h > 0.0 { h = std.num.max(h, atoms[i].h + (if atoms[i].h > 30.0 { 8.0 } else { 6.0 })) }
+    }
+    let at = x + (match side { .Left => 0.0f32, .Center => (w - used) / 2.0, .Right => w - used })
+    let mid = y + h / 2.0
+    let next = join
+    let i = from
+    while i < end {
+        let a = atoms[i]
+        if a.pic is .Some(pic) {
+            let box = ui.Rect.new(at, mid - a.h / 2.0, a.w, a.h)
+            if f.pics[pic].w > 0.0 { f.page.shots.push(Shot { at: box, pic, link: a.look.link }) } else {
+                f.page.fills.push(Fill { at: box, color: f.look.card, radius: 6.0, border_w: 1.0, border: over(f.look.hairline, f.look.text, 0.1) })
+                let size = 12.0 * f.zoom
+                let text = f.clipped(a.text.clone(), size, MEDIUM, a.w - 16.0)
+                f.put(text, at + 9.0, mid, size, MEDIUM, if a.look.link > 0 { f.look.hue(.Blue) } else { f.look.muted }, next, a.look.link, false)
+                next = .None
+            }
+            at += a.span()
+            i += 1
+            continue
+        }
+        // Lo seguido con el mismo aspecto se pinta de una vez.
+        let stop = i
+        let text = ""
+        let run: f32 = 0.0
+        while stop < end && atoms[stop].look == a.look && atoms[stop].pic.is_none() && (stop == i || atoms[stop].before == 0.0 && atoms[stop - 1].after == 0.0) { text.push(atoms[stop].text); run += atoms[stop].span(); stop += 1 }
+        let look = a.look
+        let size = size_of(look, set)
+        let color = if look.link > 0 { f.look.hue(.Blue) } else { set.color }
+        let shift = match look.shift { 1 => 0.0 - set.size * 0.32, -1 => set.size * 0.2, _ => 0.0f32 }
+        if look.code { f.page.fills.push(Fill { at: ui.Rect.new(at, mid - size * 0.78, run, size * 1.56), color: if f.look.dark { f.look.track } else { over(f.look.surface, f.look.track, 0.75) }, radius: 4.5 }) }
+        if look.mark { f.page.fills.push(Fill { at: ui.Rect.new(at - 1.0, mid - set.size * 0.66, run + 2.0, set.size * 1.32), color: over(f.look.surface, f.look.warning, if f.look.dark { 0.28 } else { 0.22 }), radius: 3.0 }) }
+        let inner = run - a.before - atoms[stop - 1].after
+        // Las líneas van entre las letras y el siguiente renglón.
+        if look.under || look.link > 0 { f.page.fills.push(Fill { at: ui.Rect.new(at + a.before, mid + set.size * 0.5, inner, 1.0), color: over(f.look.surface, color, if look.under { 0.9 } else { 0.4 }) }) }
+        if look.strike { f.page.fills.push(Fill { at: ui.Rect.new(at, mid + set.size * 0.04, run, 1.2), color }) }
+        f.put(text, at + a.before, mid + shift, size, face_of(look, set), color, next, look.link, false)
+        let last = f.page.texts.len() - 1
+        f.page.texts[last].at.w = inner
+        next = .None
+        at += run
+        i = stop
+    }
+    h
+}
+
+/// Recorta con «…» lo que no cabe.
+fn Flow.clipped(mut f: Flow, text: str, size: f32, face: u8, w: f32) -> str needs { ui.engine.HostTextProbe } {
+    if f.width(text, size, face) <= w { return text.clone() }
+    let out = ""
+    let used = f.width("…", size, face)
+    for c in std.text.chars(text) {
+        let letter = ""
+        letter.push_char(c)
+        used += f.width(letter, size, face)
+        if used > w { break }
+        out.push(letter)
+    }
+    "${out.trim()}…"
+}
+
+// ---- Tablas
+
+fn Flow.table(mut f: Flow, rows: Vec<Vec<Vec<Piece>>>, sides: Vec<Side>, head: bool) needs { ui.engine.HostTextProbe } {
+    let cols = sides.len()
+    if cols == 0 { return }
+    let size = 14.0 * f.zoom
+    let set = Set { size, lead: 21.0 * f.zoom, color: f.look.text }
+    let strong = Set { bold: true, ..set }
+    let (px, py) = (13.0f32, 8.0f32)
+    let full = f.right - f.x
+    // Cuánto quiere cada columna y lo mínimo sin partir palabras.
+    let want: Vec<f32> = Vec.filled(cols, 0.0f32)
+    let least: Vec<f32> = Vec.filled(cols, 0.0f32)
+    for r in 0..rows.len() {
+        for c in 0..cols {
+            let (line, word): (f32, f32) = (0.0, 0.0)
+            for a in f.atoms(rows[r][c], if head && r == 0 { strong } else { set }, full - 2.0 * px) {
+                if a.end { want[c] = std.num.max(want[c], line); line = 0.0; continue }
+                line += a.span()
+                word = if a.glue { word + a.span() } else { a.span() }
+                if !a.space { least[c] = std.num.max(least[c], word) }
+            }
+            want[c] = std.num.max(want[c], line)
+        }
+    }
+    let (total, floor): (f32, f32) = (0.0, 0.0)
+    for c in 0..cols {
+        want[c] += 2.0 * px + 1.0
+        least[c] = std.num.min(least[c] + 2.0 * px + 1.0, want[c])
+        total += want[c]
+        floor += least[c]
+    }
+    let widths: Vec<f32> = []
+    for c in 0..cols {
+        widths.push(if total <= full { want[c] } else if floor >= full { least[c] * full / floor } else { least[c] + (want[c] - least[c]) * (full - floor) / (total - floor) })
+    }
+    let wide = std.num.min(total, full)
+    let slot = f.page.fills.len()
+    f.page.fills.push(Fill { at: ui.Rect.new(0.0, 0.0, 0.0, 0.0), color: ui.Color.clear() })
+    let top = f.y
+    for r in 0..rows.len() {
+        let header = head && r == 0
+        if r > 0 { f.page.fills.push(Fill { at: ui.Rect.new(f.x + 1.0, f.y, wide - 2.0, 1.0), color: if head && r == 1 { f.look.outline } else { f.look.hairline } }) }
+        let x = f.x
+        let tall = set.lead
+        for c in 0..cols {
+            let (y, right) = (f.y + py, std.num.max(widths[c] - 2.0 * px, 8.0))
+            tall = std.num.max(tall, f.prose(rows[r][c], x + px, y, right + 0.6, if header { strong } else { set }, sides[c], if c > 0 { .Tab } else if r > 0 { .Line } else { .Block }))
+            x += widths[c]
+        }
+        f.y += tall + 2.0 * py
+    }
+    f.page.fills[slot] = Fill { at: ui.Rect.new(f.x, top, wide, f.y - top), color: f.look.card, radius: 10.0, border_w: 1.0, border: f.look.hairline }
+}
+
+// ---- Código
+
+fn Flow.tone(f: Flow, t: syntax.Tone) -> ui.Color {
+    match t {
+        .Keyword => f.look.hue(.Purple)
+        .StringLit | .Addition => f.look.hue(.Green)
+        .Number | .Constant => f.look.hue(.Amber)
+        .Type | .Info => f.look.hue(.Teal)
+        .Function => f.look.hue(.Blue)
+        .Property | .Parameter => f.look.hue(.Pink)
+        .Deletion => f.look.hue(.Red)
+        .Comment | .Punctuation | .Operator => f.look.muted
+        _ => f.look.text
+    }
+}
+
+fn Flow.code(mut f: Flow, lang: str, text: str) needs { ui.engine.HostTextProbe } {
+    let size = 13.0 * f.zoom
+    let lead = 20.0 * f.zoom
+    let pad: f32 = 14.0
+    let left = f.x + pad
+    let top = f.y
+    let slot = f.page.fills.len()
+    f.page.fills.push(Fill { at: ui.Rect.new(0.0, 0.0, 0.0, 0.0), color: ui.Color.clear() })
+    if !lang.is_empty() { f.put(lang, left, f.y + 18.0, 11.5 * f.zoom, MEDIUM, f.look.muted, .None, 0, true) }
+    f.y += 34.0
+    let letter = f.width("0", size, MONO)
+    let lexer = syntax.start(if lang.is_empty() { "text" } else { lang.clone() })
+    let spans: Vec<syntax.Span> = []
+    let next = Join.Block
+    for raw in text.split("\n") {
+        let line = raw.replace("\t", "    ")
+        spans.clear()
+        syntax.lex_line(mut lexer, line, mut spans)
+        let x = left
+        let changed = f.y
+        let kind: Option<Hue> = .None
+        for s in spans {
+            if s.tone == syntax.Tone.Addition { kind = .Some(.Green) }
+            if s.tone == syntax.Tone.Deletion { kind = .Some(.Red) }
+            let i = s.start
+            let color = f.tone(s.tone)
+            while i < s.end {
+                let room = f.right - pad - x
+                let piece = line[i..s.end].clone()
+                let w = f.width_of_code(piece, size, letter)
+                if w > room + 0.5 {
+                    // Baja lo que no cabe, con sangría.
+                    let fits: u64 = 0
+                    let used: f32 = 0.0
+                    while fits < piece.len() {
+                        let step = std.num.min(fits + std.text.scalar_len(piece.byte(fits)), piece.len())
+                        let one = f.width_of_code(piece[fits..step].clone(), size, letter)
+                        if used + one > room { break }
+                        used += one
+                        fits = step
+                    }
+                    if fits == 0 && x <= left + 2.0 * letter + 0.5 { fits = std.text.scalar_len(piece.byte(0)); used = letter }
+                    if fits > 0 {
+                        let mid = f.y + lead / 2.0
+                        f.put(piece[0..fits].clone(), x, mid, size, MONO, color, next, 0, false)
+                        next = .None
+                    }
+                    i += fits
+                    f.y += lead
+                    x = left + 2.0 * letter
+                    continue
+                }
+                let mid = f.y + lead / 2.0
+                f.put(piece, x, mid, size, MONO, color, next, 0, false)
+                next = .None
+                x += w
+                i = s.end
+            }
+        }
+        if line.is_empty() { let mid = f.y + lead / 2.0; f.put("", left, mid, size, MONO, f.look.text, next, 0, false) }
+        next = .Line
+        f.y += lead
+        if kind is .Some(h) { f.page.fills.push(Fill { at: ui.Rect.new(f.x + 1.0, changed, f.right - f.x - 2.0, f.y - changed), color: over(f.look.card, f.look.hue(h), 0.1) }) }
+    }
+    f.y += 12.0
+    f.page.fills[slot] = Fill { at: ui.Rect.new(f.x, top, f.right - f.x, f.y - top), color: f.look.card, radius: 10.0, border_w: 1.0, border: f.look.hairline }
+    f.page.codes.push(CodeBox { at: ui.Rect.new(f.right - 34.0, top + 5.0, 28.0, 26.0), text: text.clone() })
+}
+
+/// La letra de código mide siempre lo mismo; solo se pregunta por lo que no es ASCII.
+fn Flow.width_of_code(mut f: Flow, text: str, size: f32, letter: f32) -> f32 needs { ui.engine.HostTextProbe } {
+    if std.bytes.is_ascii(text) { text.len().to_f32() * letter } else { f.width(text, size, MONO) }
+}

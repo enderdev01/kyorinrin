@@ -1,0 +1,542 @@
+namespace kyorinrin
+
+// Del Markdown a `Doc`. El análisis lo hace `md`; aquí se le suma lo apartado en `prepare` y el HTML que suele venir en un README.
+
+struct Open { name: str, look: Look }
+
+struct Html {
+    pieces: Vec<Piece> = []
+    /// Título abierto: 1 a 6.
+    level: u64 = 0
+    rows: Vec<Vec<Vec<Piece>>> = []
+    in_table: bool = false
+    head: bool = false
+}
+
+struct Reader {
+    doc: Doc = Doc {}
+    holds: Vec<Hold> = []
+    /// Las notas, en el orden en que se citan.
+    cited: Vec<str> = []
+    frames: Vec<Frame> = []
+    counts: Vec<u64> = []
+    tights: Vec<bool> = []
+    marker: Marker = .None
+    look: Look = Look {}
+    opened: Vec<Open> = []
+    /// Etiquetas HTML con alineación: siguen abiertas entre bloques.
+    sides: Vec<(str, Side)> = []
+    pieces: Vec<Piece> = []
+    slugs: Map<str, u64> = Map.new()
+    /// Imagen que está recogiendo su texto alternativo.
+    image: Option<u64> = .None
+}
+
+pub fn read(source: str) -> Doc {
+    let p = prepare(source)
+    let r = Reader {}
+    r.holds = std.mem.take(mut p.holds)
+    if !p.front.is_empty() {
+        let rows: Vec<Vec<Vec<Piece>>> = []
+        for f in p.front {
+            let row: Vec<Vec<Piece>> = []
+            row.push([Piece.Text { text: f.0.clone(), look: Look { bold: true } }])
+            row.push([Piece.Text { text: restore(f.1, r.holds), look: Look {} }])
+            rows.push(move row)
+        }
+        r.push(.Table { rows: move rows, sides: [Side.Left, Side.Left], head: false })
+    }
+    r.run(p.text)
+    if !r.cited.is_empty() {
+        r.push(.Rule)
+        r.frames.push(.List)
+        let i: u64 = 0
+        // Una nota puede citar a otra: la lista crece mientras se recorre.
+        while i < r.cited.len() {
+            let id = r.cited[i].clone()
+            i += 1
+            r.marker = .Number { n: i }
+            let text = "No está en el documento."
+            for n in p.notes { if n.id == id { text = n.text.clone() } }
+            let note = prepare_note(text, mut r)
+            r.run(note)
+        }
+        r.frames.clear()
+    }
+    move r.doc
+}
+
+/// El texto de una nota trae sus propias fórmulas y citas: se suman a las del documento.
+fn prepare_note(text: str, mut r: Reader) -> str {
+    let p = prepare(text)
+    if p.holds.is_empty() { return move p.text }
+    let out = ""
+    let base = r.holds.len()
+    let i: u64 = 0
+    while i < p.text.len() {
+        let at = p.text.find_from(OPEN, i) ?? p.text.len()
+        out.push(p.text[i..at])
+        if at == p.text.len() { break }
+        let end = p.text.find_from(CLOSE, at) ?? p.text.len()
+        out.push("$OPEN${base + (std.num.parse_u64(p.text[at + 3..end]) ?? 0)}$CLOSE")
+        i = end + 3
+    }
+    for h in move p.holds { r.holds.push(move h) }
+    out
+}
+
+fn Reader.run(mut r: Reader, text: str) {
+    md.parse_events(text, .Gfm) { batch, mut inlines =>
+        for ev in batch.events { r.event(ev, batch, mut inlines) }
+    }
+}
+
+fn str_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+fn Reader.side(r: Reader) -> Side { if r.sides.is_empty() { .Left } else { r.sides[r.sides.len() - 1].1 } }
+
+fn Reader.push(mut r: Reader, move body: Body) {
+    let tight = !r.tights.is_empty() && r.tights[r.tights.len() - 1]
+    r.doc.blocks.push(Block { body: move body, frames: r.frames.clone(), marker: r.marker, tight })
+    r.marker = .None
+}
+
+fn Reader.event(mut r: Reader, ev: md.Block, batch: md.Batch, mut inlines: md.Inlines) {
+    match ev {
+        .Quote { count } => for _ in 0..count {
+            r.frames.push(.Quote { id: r.doc.quotes.len() })
+            r.doc.quotes.push(.None)
+        }
+        .EndQuote { count } => for _ in 0..count { let _ = r.frames.pop() ?? .List }
+        .Item { kind, position, task } => {
+            // Un elemento vacío, o que empieza con otra lista, también enseña su marca.
+            if r.marker != Marker.None { r.push(.Para { pieces: [], side: .Left }) }
+            if position is .First { fit } {
+                r.frames.push(.List)
+                r.tights.push(fit is .Tight)
+                r.counts.push(match kind { .Ordered { start } => start, .Bullet => 0 })
+            } else {
+                let last = r.counts.len() - 1
+                r.counts[last] += 1
+            }
+            r.marker = match task {
+                .Checked => .Task { done: true }
+                .Unchecked => .Task { done: false }
+                .None => if kind is .Bullet { .Bullet } else { .Number { n: r.counts[r.counts.len() - 1] } }
+            }
+        }
+        .EndItem => if r.marker != Marker.None { r.push(.Para { pieces: [], side: .Left }) }
+        .EndList { count, .. } => {
+            if r.marker != Marker.None { r.push(.Para { pieces: [], side: .Left }) }
+            for _ in 0..count {
+                let _ = r.frames.pop() ?? .List
+                let _ = r.tights.pop() ?? false
+                let _ = r.counts.pop() ?? 0
+            }
+        }
+        .Heading { level, text } => {
+            let pieces = r.inline(text.slice(batch.text), mut inlines)
+            r.heading(level, move pieces)
+        }
+        .Para { text, .. } => {
+            let raw = text.slice(batch.text)
+            if r.alert(raw) is .Some(skip) { raw = raw[skip..raw.len()] }
+            if raw.len() == 0 { return }
+            let pieces = r.inline(raw, mut inlines)
+            let side = r.side()
+            r.para(move pieces, side)
+        }
+        .Rule => r.push(.Rule)
+        .Code { info, text } => {
+            let lang = str_of(info.slice(batch.text)).trim()
+            let end = lang.find(" ") ?? lang.len()
+            let body = restore(str_of(text.slice(batch.text)), r.holds)
+            if body.ends_with("\n") { body = body[0..body.len() - 1].clone() }
+            let name = lang[0..end].clone()
+            if name == "math" || name == "latex" || name == "tex" { r.push(.Math { src: body }) } else { r.push(.Code { lang: name, text: body }) }
+        }
+        .Raw { text } => r.html(str_of(text.slice(batch.text)))
+        .Table { text, layout } => r.table(text.slice(batch.text), layout, batch, mut inlines)
+    }
+}
+
+fn Reader.heading(mut r: Reader, level: u64, move pieces: Vec<Piece>) {
+    let base = slug(plain(pieces))
+    let seen = r.slugs.get(base) ?? 0
+    r.slugs.insert(base.clone(), seen + 1)
+    let side = r.side()
+    r.push(.Heading { level, pieces: move pieces, side, slug: if seen == 0 { base } else { "$base-$seen" } })
+}
+
+/// Un párrafo, partido donde haya una fórmula en su propia línea.
+fn Reader.para(mut r: Reader, move pieces: Vec<Piece>, side: Side) {
+    let part: Vec<Piece> = []
+    for p in move pieces {
+        if p is .Display { src } {
+            let formula = src.clone()
+            if !blank(part) { r.push(.Para { pieces: std.mem.take(mut part), side }) }
+            part.clear()
+            r.push(.Math { src: formula })
+        } else { part.push(p) }
+    }
+    if !blank(part) { r.push(.Para { pieces: move part, side }) }
+}
+
+fn blank(pieces: Vec<Piece>) -> bool {
+    for p in pieces { if p is .Pic { .. } | .Math { .. } | .Display { .. } { return false } }
+    plain(pieces).trim().is_empty()
+}
+
+/// `[!NOTE]` al empezar una cita. Devuelve cuánto del párrafo ocupa.
+fn Reader.alert(mut r: Reader, raw: [u8]) -> Option<u64> {
+    if r.frames.is_empty() || raw.len() < 4 || raw[0] != 91u8 || raw[1] != 33u8 { return .None }
+    let .Quote { id } = r.frames[r.frames.len() - 1] else { return .None }
+    if r.doc.quotes[id].is_some() { return .None }
+    let text = str_of(raw)
+    let shut = text.find("]") ?? return .None
+    let end = line_end(text, 0)
+    if shut > end { return .None }
+    let kind: Alert = match std.text.ascii_lower_str(text[2..shut].clone()) {
+        "note" | "info" | "abstract" | "todo" | "quote" | "example" => .Note
+        "tip" | "hint" | "success" | "check" => .Tip
+        "important" | "question" | "faq" => .Important
+        "warning" | "attention" => .Warning
+        "caution" | "danger" | "error" | "bug" | "failure" => .Caution
+        _ => return .None
+    }
+    r.doc.quotes[id] = .Some(kind)
+    r.push(.Alert { kind, title: restore(text[shut + 1..end].trim(), r.holds) })
+    .Some(std.num.min(end + 1, raw.len()))
+}
+
+fn side_of(a: md.Align) -> Side { match a { .Right => .Right, .Center => .Center, _ => .Left } }
+
+fn Reader.table(mut r: Reader, text: [u8], layout: md.TableLayout, batch: md.Batch, mut inlines: md.Inlines) {
+    let rows: Vec<Vec<Vec<Piece>>> = []
+    let sides: Vec<Side> = []
+    let head: Vec<Vec<Piece>> = []
+    for i in layout.start..layout.end {
+        let c = batch.columns[i]
+        sides.push(side_of(c.align))
+        head.push(r.cell(c.cell.slice(text), mut inlines))
+    }
+    let cols = head.len()
+    rows.push(move head)
+    let spans: Vec<md.Span> = []
+    let at = layout.body
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] != 10u8 { end += 1 }
+        if end > at {
+            md.split_table_row(text[at..end], mut spans)
+            let row: Vec<Vec<Piece>> = []
+            for k in 0..cols { row.push(if k < spans.len() { r.cell(spans[k].slice(text[at..end]), mut inlines) } else { [] }) }
+            rows.push(move row)
+        }
+        at = end + 1
+    }
+    r.push(.Table { rows: move rows, sides: move sides, head: true })
+}
+
+fn Reader.cell(mut r: Reader, text: [u8], mut inlines: md.Inlines) -> Vec<Piece> {
+    r.begin()
+    inlines.parse_cell(text) { ev => r.piece(ev) }
+    std.mem.take(mut r.pieces)
+}
+
+fn Reader.inline(mut r: Reader, text: [u8], mut inlines: md.Inlines) -> Vec<Piece> {
+    r.begin()
+    inlines.parse(text) { ev => r.piece(ev) }
+    std.mem.take(mut r.pieces)
+}
+
+fn Reader.begin(mut r: Reader) {
+    r.pieces.clear()
+    r.look = Look {}
+    r.opened.clear()
+    r.image = .None
+}
+
+fn tag_name(t: md.Tag) -> str { match t { .Em => "em", .Strong => "strong", .Del => "del" } }
+
+fn Reader.piece(mut r: Reader, ev: md.Inline) {
+    match ev {
+        .Text { text } => r.text(html.decode_entities(str_of(text)))
+        .Code { text } => { let body = restore(str_of(text), r.holds); let look = Look { code: true, ..r.look }; r.word(body, look) }
+        .Html { text } => { let raw = str_of(text); let _ = r.tag(raw) }
+        .Autolink { kind, text, .. } => {
+            let shown = restore(str_of(text), r.holds)
+            let dest = match kind { .Email => "mailto:$shown", .Www => "https://$shown", _ => shown.clone() }
+            let link = r.link(dest)
+            let look = Look { link, ..r.look }
+            r.word(shown, look)
+        }
+        .Open { tag } => r.open(tag_name(tag))
+        .Close { tag } => r.close(tag_name(tag))
+        .Link { dest, .. } => {
+            let to = restore(str_of(dest), r.holds)
+            r.opened.push(Open { name: "a", look: r.look })
+            r.look.link = r.link(to)
+        }
+        .EndLink => r.close("a")
+        .Image { dest, .. } => {
+            let src = restore(str_of(dest), r.holds)
+            r.image = .Some(r.doc.pics.len())
+            r.pieces.push(.Pic { pic: r.doc.pics.len(), link: r.look.link })
+            r.doc.pics.push(Pic { src, alt: "" })
+        }
+        .EndImage => r.image = .None
+        .Break { kind } => if kind is .Hard { r.pieces.push(.Break) } else { r.text(" ") }
+    }
+}
+
+fn Reader.link(mut r: Reader, dest: str) -> u64 { r.doc.links.push(dest.clone()); r.doc.links.len() }
+
+fn Reader.open(mut r: Reader, name: str) {
+    r.opened.push(Open { name: name.clone(), look: r.look })
+    match name {
+        "strong" | "b" | "th" | "summary" => r.look.bold = true
+        "em" | "i" | "cite" | "var" => r.look.italic = true
+        "del" | "s" | "strike" => r.look.strike = true
+        "u" | "ins" => r.look.under = true
+        "code" | "kbd" | "samp" | "tt" => r.look.code = true
+        "mark" => r.look.mark = true
+        "sup" => r.look.shift = 1
+        "sub" => r.look.shift = -1
+        _ => {}
+    }
+}
+
+fn Reader.close(mut r: Reader, name: str) {
+    let i = r.opened.len()
+    while i > 0 {
+        i -= 1
+        if r.opened[i].name == name { r.look = r.opened[i].look; r.opened.truncate(i); return }
+    }
+}
+
+/// Suma texto; seguido y con el mismo aspecto, al trozo anterior.
+fn Reader.word(mut r: Reader, text: str, look: Look) {
+    if text.is_empty() { return }
+    if r.image is .Some(i) { r.doc.pics[i].alt.push(text); return }
+    let n = r.pieces.len()
+    if n > 0 {
+        if r.pieces[n - 1] is .Text { text: before, look: same } {
+            if same == look { let joined = "$before$text"; r.pieces[n - 1] = .Text { text: joined, look }; return }
+        }
+    }
+    r.pieces.push(.Text { text: text.clone(), look })
+}
+
+/// Texto corriente, con lo apartado puesto en su sitio.
+fn Reader.text(mut r: Reader, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let at = text.find_from(OPEN, i) ?? text.len()
+        let look = r.look
+        r.word(text[i..at].clone(), look)
+        if at == text.len() { return }
+        let end = text.find_from(CLOSE, at) ?? text.len()
+        i = std.num.min(end + 3, text.len())
+        let ix = std.num.parse_u64(text[at + 3..end]) ?? r.holds.len()
+        if ix >= r.holds.len() { continue }
+        let value = r.holds[ix].value.clone()
+        match r.holds[ix].kind {
+            .Math => if r.image.is_some() { r.word(value, look) } else { r.pieces.push(.Math { src: value }) }
+            .Display => if r.image.is_none() { r.pieces.push(.Display { src: value }) }
+            .MarkOn => r.look.mark = true
+            .MarkOff => r.look.mark = false
+            .Emoji => r.word(value, look)
+            .Foot => {
+                let n: u64 = 0
+                while n < r.cited.len() && r.cited[n] != value { n += 1 }
+                if n == r.cited.len() { r.cited.push(value) }
+                r.word("[${n + 1}]", Look { shift: 1, link: 0, ..look })
+            }
+        }
+    }
+}
+
+// ---- HTML
+
+/// Nombre, si cierra y el resto de una etiqueta «<…>».
+fn tag_parts(raw: str) -> (str, bool, str) {
+    let inner = if raw.len() >= 2 { raw[1..raw.len() - (if raw.ends_with(">") { 1 } else { 0 })].trim() } else { "" }
+    let shut = inner.starts_with("/")
+    if shut { inner = inner[1..inner.len()].clone() }
+    let n: u64 = 0
+    while n < inner.len() && !is_space(inner.byte(n)) && inner.byte(n) != 47u8 { n += 1 }
+    (std.text.ascii_lower_str(inner[0..n].clone()), shut, inner[n..inner.len()].clone())
+}
+
+/// El valor de un atributo, sin comillas.
+fn attr(rest: str, name: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(rest)
+    let i: u64 = 0
+    loop {
+        let at = low.find_from(name, i) ?? return .None
+        i = at + name.len()
+        if at > 0 && !is_space(low.byte(at - 1)) && low.byte(at - 1) != 34u8 && low.byte(at - 1) != 39u8 { continue }
+        while i < low.len() && is_space(low.byte(i)) { i += 1 }
+        if i >= low.len() || low.byte(i) != 61u8 { continue }
+        i += 1
+        while i < low.len() && is_space(low.byte(i)) { i += 1 }
+        if i >= low.len() { return .None }
+        let q = low.byte(i)
+        if q == 34u8 || q == 39u8 {
+            let end = rest.find_from(if q == 34u8 { "\"" } else { "'" }, i + 1) ?? rest.len()
+            return .Some(html.decode_entities(rest[i + 1..end].clone()))
+        }
+        let end = i
+        while end < low.len() && !is_space(low.byte(end)) && low.byte(end) != 62u8 { end += 1 }
+        return .Some(html.decode_entities(rest[i..end].clone()))
+    }
+}
+
+/// Etiqueta dentro de una línea. Falso si es de bloque o no se conoce.
+fn Reader.tag(mut r: Reader, raw: str) -> bool {
+    let (name, shut, rest) = tag_parts(restore(raw, r.holds))
+    match name {
+        "br" => { r.pieces.push(.Break); true }
+        "img" => {
+            let src = attr(rest, "src") ?? ""
+            if src.is_empty() { return true }
+            let w = std.num.parse_f64((attr(rest, "width") ?? "").replace("px", "")) ?? 0.0
+            r.pieces.push(.Pic { pic: r.doc.pics.len(), link: r.look.link })
+            r.doc.pics.push(Pic { src, alt: attr(rest, "alt") ?? "", w: w.to_f32() })
+            true
+        }
+        "a" => {
+            if shut { r.close("a"); return true }
+            r.opened.push(Open { name: "a", look: r.look })
+            let href = attr(rest, "href") ?? ""
+            if !href.is_empty() { r.look.link = r.link(href) }
+            true
+        }
+        "strong" | "b" | "em" | "i" | "cite" | "var" | "del" | "s" | "strike" | "u" | "ins" | "code" | "kbd" | "samp" | "tt" | "mark" | "sup" | "sub" | "span" | "font" | "small" => {
+            if shut { r.close(name) } else { r.open(name) }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Un bloque de HTML: las etiquetas de texto se respetan, las demás solo separan párrafos.
+fn Reader.html(mut r: Reader, raw: str) {
+    let h = Html {}
+    r.begin()
+    let i: u64 = 0
+    while i < raw.len() {
+        let at = raw.find_from("<", i) ?? raw.len()
+        r.text(squeezed(html.decode_entities(raw[i..at].clone())))
+        if at == raw.len() { break }
+        if raw[at..raw.len()].starts_with("<!--") { i = std.num.min((raw.find_from("-->", at) ?? raw.len()) + 3, raw.len()); continue }
+        let end = raw.find_from(">", at) ?? raw.len() - 1
+        i = end + 1
+        let tag = raw[at..end + 1].clone()
+        if r.tag(tag) { continue }
+        let (name, shut, rest) = tag_parts(tag)
+        match name {
+            "script" | "style" => if !shut { i = std.num.min((raw.find_from("</$name>", i) ?? raw.len()) + name.len() + 3, raw.len()) }
+            "pre" => if !shut {
+                let to = raw.find_from("</pre>", i) ?? raw.len()
+                r.flush(mut h)
+                let code = restore(html.decode_entities(without_tags(raw[i..to])), r.holds)
+                r.push(.Code { lang: "", text: code.trim() })
+                i = std.num.min(to + 6, raw.len())
+            }
+            "hr" => { r.flush(mut h); r.push(.Rule) }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                if shut { r.flush(mut h); h.level = 0; r.unside(name) }
+                else { r.flush(mut h); h.level = (name.byte(1) - 48u8).to_u64(); r.aside(name, rest) }
+            }
+            "p" | "div" | "center" | "section" | "article" | "header" | "footer" => {
+                r.flush(mut h)
+                if shut { r.unside(name) } else { r.aside(name, rest) }
+            }
+            "summary" => { r.flush(mut h); if shut { r.close(name) } else { r.open(name) } }
+            "li" => if !shut { r.flush(mut h); r.marker = .Bullet } else { r.flush(mut h) }
+            "ul" | "ol" => { r.flush(mut h); if shut { let _ = r.frames.pop() ?? .List } else { r.frames.push(.List) } }
+            "blockquote" => {
+                r.flush(mut h)
+                if shut { let _ = r.frames.pop() ?? .List } else { r.frames.push(.Quote { id: r.doc.quotes.len() }); r.doc.quotes.push(.None) }
+            }
+            "table" => {
+                if !shut { r.flush(mut h); h.in_table = true; h.head = false; h.rows.clear() }
+                else if h.in_table {
+                    r.finish_table(mut h)
+                }
+            }
+            "tr" => if !shut { h.rows.push([]) }
+            "td" | "th" => {
+                if name == "th" && h.rows.len() == 1 { h.head = true }
+                if shut {
+                    let cell = std.mem.take(mut r.pieces)
+                    if h.rows.is_empty() { h.rows.push([]) }
+                    let last = h.rows.len() - 1
+                    h.rows[last].push(move cell)
+                } else { r.pieces.clear() }
+            }
+            _ => {}
+        }
+    }
+    if h.in_table { r.finish_table(mut h) }
+    r.flush(mut h)
+}
+
+fn Reader.finish_table(mut r: Reader, mut h: Html) {
+    h.in_table = false
+    let rows = std.mem.take(mut h.rows)
+    let cols: u64 = 0
+    for row in rows { cols = std.num.max(cols, row.len()) }
+    r.pieces.clear()
+    if cols == 0 { return }
+    for row in mut rows { while row.len() < cols { row.push([]) } }
+    let sides: Vec<Side> = Vec.filled(cols, Side.Left)
+    r.push(.Table { rows: move rows, sides: move sides, head: h.head })
+}
+
+fn Reader.aside(mut r: Reader, name: str, rest: str) {
+    let side = match std.text.ascii_lower_str(attr(rest, "align") ?? "") { "center" => Side.Center, "right" => Side.Right, _ => if name == "center" { Side.Center } else { r.side() } }
+    r.sides.push((name.clone(), side))
+}
+
+fn Reader.unside(mut r: Reader, name: str) {
+    let i = r.sides.len()
+    while i > 0 { i -= 1; if r.sides[i].0 == name { r.sides.truncate(i); return } }
+}
+
+/// Lo recogido hasta aquí pasa a ser un párrafo o un título.
+fn Reader.flush(mut r: Reader, mut h: Html) {
+    if h.in_table { return }
+    let pieces = std.mem.take(mut r.pieces)
+    if blank(pieces) { return }
+    let side = r.side()
+    if h.level > 0 { r.heading(h.level, move pieces) } else { r.para(move pieces, side) }
+}
+
+fn squeezed(text: str) -> str {
+    let out = ""
+    let gap = false
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if is_space(text.byte(i)) {
+            if !gap { out.push(text[from..i]); out.push(" ") }
+            gap = true
+            from = i + 1
+        } else { gap = false }
+    }
+    if from < text.len() { out.push(text[from..text.len()]) }
+    out
+}
+
+fn without_tags(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let at = text.find_from("<", i) ?? text.len()
+        out.push(text[i..at])
+        i = std.num.min((text.find_from(">", at) ?? text.len()) + 1, text.len())
+    }
+    out
+}

@@ -1,0 +1,115 @@
+namespace kyorinrin
+
+/// Cada letra mide medio cuerpo.
+layer HalfText: ui.engine.HostTextProbe {
+    fn measure(handle: u64, text: [u8], size_pt: f32, face: u32) -> f32 { std.text.char_count(std.text.from_utf8_lossy(text)).to_f32() * size_pt * 0.5 }
+    fn metrics(handle: u64, size_pt: f32, face: u8) -> Option<ui.FontMetrics> { .None }
+}
+
+fn paged(source: str, width: f32) -> Page needs { ui.engine.HostTextProbe } {
+    let d = read(source)
+    let none: Vec<Loaded> = Vec.filled(d.pics.len(), Loaded {})
+    layout(d, none, Scheme.new(true), 1.0, width, 0)
+}
+
+/// Lo que se copiaría al elegirlo todo.
+fn copied(p: Page) -> str {
+    let out = ""
+    for t in p.texts { if !t.free { out.push(match t.join { .None => "", .Space => " ", .Tab => "\t", .Line => "\n", .Block => "\n\n" }); out.push(t.text) } }
+    out.trim()
+}
+
+const SAMPLE: str = "# Uno\n\nHola **mundo** con `código` y un [enlace](x.md), más texto para que la línea se parta varias veces en una columna angosta.\n\n- a\n  1. b\n- [x] c\n\n> [!TIP]\n> cuidado\n> > más\n\n| a | b |\n|---|--:|\n| uno dos tres cuatro cinco seis siete | 2 |\n\n```js\nlet aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = 1 // comentario\n```\n\nunapalabralarguisimaquenocabeenningunalineaporquenotieneespaciosysiguesiguesigue 漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字\n\n![foto grande que no existe](nada.png)\n\n$$$$\\frac{a}{b}$$$$\n"
+
+test "nada se sale de la columna ni se encima" {
+    provide { HalfText } {
+        for width in [300.0f32, 480.0f32, 700.0f32] {
+            let p = paged(SAMPLE, width)
+            for t in p.texts {
+                std.r#test.assert_msg(t.at.x >= -0.5 && t.at.x + t.at.w <= width + 1.0, "«${t.text}» va de ${t.at.x} a ${t.at.x + t.at.w} en $width")
+                std.r#test.assert_msg(t.at.y >= -1.0 && t.at.y + t.at.h <= p.h + 1.0, "«${t.text}» cae fuera del alto")
+            }
+            for i in 0..p.texts.len() { for j in i + 1..p.texts.len() {
+                let (a, b) = (p.texts[i].at, p.texts[j].at)
+                let apart = a.x + a.w <= b.x + 0.6 || b.x + b.w <= a.x + 0.6 || a.y + a.h * 0.8 <= b.y + b.h * 0.2 || b.y + b.h * 0.8 <= a.y + a.h * 0.2
+                std.r#test.assert_msg(apart, "«${p.texts[i].text}» pisa «${p.texts[j].text}» en $width")
+            } }
+            for b in p.fills { std.r#test.assert_msg(b.at.x >= -2.0 && b.at.x + b.at.w <= width + 3.0, "un fondo va de ${b.at.x} a ${b.at.x + b.at.w} en $width") }
+        }
+    }
+}
+
+test "copiar devuelve el texto como se lee" {
+    provide { HalfText } {
+        std.r#test.assert_eq("párrafos", copied(paged("Hola **mundo** uno dos tres\ncuatro\n\n- a\n- b\n", 120.0)), "Hola mundo uno dos tres cuatro\n\na\n\nb")
+        std.r#test.assert_eq("tabla", copied(paged("| a | b |\n|---|---|\n| 1 | 2 |\n", 400.0)), "a\tb\n1\t2")
+        std.r#test.assert_eq("código", copied(paged("```\nif x {\n    y\n\n}\n```\n", 400.0)), "if x {\n    y\n\n}")
+    }
+}
+
+fn formula(src: str) -> str { plain(tex(src, Look {})) }
+
+test "fórmulas" {
+    std.r#test.assert_eq("cuadrática", formula("x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"), "x = (−b ± √(b2 − 4ac))/2a")
+    std.r#test.assert_eq("suma", formula("\\sum_{i=1}^{n} i^2 \\leq \\infty"), "∑i = 1ni2 ≤ ∞")
+    std.r#test.assert_eq("matriz", formula("\\begin{pmatrix} a & b \\end{pmatrix}"), "[a b]")
+    // Llaves sin cerrar o de más no cuelgan ni fallan.
+    for bad in ["{", "}", "\\frac{", "\\", "x^", "\\sqrt[3", "\\begin{", "}}}{{{"] { let _ = formula(bad) }
+}
+
+test "cada diagrama se dibuja, y el que no se puede enseña su código" {
+    let drawn: [str; 9] = [
+        "flowchart LR\n A[Inicio] -->|sí| B{¿Listo?}\n B -.-> C((Fin))",
+        "sequenceDiagram\n Ana->>Luis: Hola\n Luis-->>Ana: Qué tal",
+        "stateDiagram-v2\n [*] --> Quieto\n Quieto --> [*]",
+        "classDiagram\n Animal <|-- Pato\n Animal : +int edad",
+        "pie title Mascotas\n \"Perros\" : 386\n \"Gatos\" : 85",
+        "erDiagram\n CLIENTE ||--o{ PEDIDO : hace\n CLIENTE {\n string nombre\n }",
+        "mindmap\n  root((Idea))\n    Una\n      Dentro\n    [Otra]",
+        "gantt\n title Plan\n dateFormat YYYY-MM-DD\n section A\n Uno :a1, 2026-01-01, 30d\n Dos :after a1, 20d\n Hito :milestone, 2026-02-20, 0d",
+        "xychart-beta\n title \"Ventas\"\n x-axis [ene, feb, mar]\n y-axis \"Miles\" 0 --> 100\n bar [20, 50, 90]\n line [10, 40, 80]",
+    ]
+    provide { HalfText } {
+        for src in drawn {
+            let p = paged("```mermaid\n$src\n```\n", 640.0)
+            std.r#test.assert_msg(p.codes.is_empty() && p.texts.len() >= 1 && p.fills.len() + p.strokes.len() >= 3, "no se dibujó: $src\n${copied(p)}")
+        }
+        for src in ["gitGraph\n commit", "flowchart LR\n A[sin cerrar", "", "gantt\n Uno :algo raro"] {
+            let p = paged("```mermaid\n$src\n```\n", 640.0)
+            std.r#test.assert_msg(p.codes.len() == 1, "debía enseñar el código: $src")
+        }
+    }
+    assert day_name(day_of("2026-02-28") ?? 0.0) == "28 feb" && day_name((day_of("2024-02-28") ?? 0.0) + 1.0) == "29 feb"
+    assert nice_step(100.0, 5.0) == 20.0
+}
+
+test "los matices se leen como texto en claro y oscuro" {
+    for dark in [true, false] {
+        let l = Scheme.new(dark)
+        for h in [Hue.Blue, .Amber, .Teal, .Purple, .Green, .Pink, .Red] {
+            let c = l.hue(h)
+            for back in [l.card, l.surface, over(l.surface, c, 0.09), over(l.card, c, 0.1)] { std.r#test.assert_msg(contrast(c, back) >= 4.5, "$dark ${contrast(c, back)}") }
+        }
+        assert contrast(l.muted, l.card) >= 4.5
+    }
+}
+
+/// Un archivo cualquiera, cortado o revuelto, nunca debe cerrar la app.
+test "ningún documento la tumba" {
+    let pieces: [str; 40] = [
+        "# ", "é", "漢", "🚀", "`", "```", "```mermaid\n", "mindmap\n", "gantt\n", "xychart-beta\n", "erDiagram\n", "bar [", "]", "x : ñ, 2026-01-ñ", "á{", "}", "$$", "$$$$", "\\", "\\frac{", "[^", "]: ", "[", "](", ")", "!", "<", ">", "<img src='", "<table><td>",
+        "|", "\n|-|-|\n", "\n", "\n\n", "> [!", "- [x] ", "==", ":", "---\n", "    ",
+    ]
+    provide { HalfText } {
+        let seed: u64 = 7
+        for round in 0..700u64 {
+            let text = ""
+            for _ in 0..2 + round % 24 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                text.push(pieces[seed / 65536 % pieces.len])
+            }
+            let _ = paged(text, 300.0)
+        }
+        for i in 0..SAMPLE.len() { if SAMPLE.is_char_boundary(i) { let _ = paged(SAMPLE[0..i].clone(), 300.0) } }
+    }
+}

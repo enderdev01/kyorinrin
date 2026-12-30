@@ -1,0 +1,96 @@
+namespace kyorinrin
+
+/// El documento en una línea por bloque, para comparar.
+fn outline(source: str) -> str {
+    let d = read(source)
+    let out = ""
+    for b in d.blocks {
+        for f in b.frames { out.push(if f is .List { "  " } else { "> " }) }
+        out.push(match b.marker { .None => "", .Bullet => "* ", .Number { n } => "$n. ", .Task { done } => if done { "[x] " } else { "[ ] " } })
+        match b.body {
+            .Para { pieces, side } => { if side == Side.Center { out.push("centro ") }; out.push("P ${shown(pieces, d)}") }
+            .Heading { level, pieces, slug: s, .. } => out.push("H$level#$s ${shown(pieces, d)}")
+            .Code { lang, text } => out.push("C($lang) ${text.replace("\n", "|")}")
+            .Math { src } => out.push("M ${src.trim()}")
+            .Table { rows, head, .. } => {
+                out.push(if head { "T+" } else { "T" })
+                for row in rows { out.push(" /"); for c in row { out.push(" ${shown(c, d)};") } }
+            }
+            .Alert { title, .. } => out.push("A $title")
+            .Rule => out.push("---")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+fn shown(pieces: Vec<Piece>, d: Doc) -> str {
+    let out = ""
+    for p in pieces {
+        match p {
+            .Text { text, look } => {
+                let marks = ""
+                if look.bold { marks.push("b") }
+                if look.italic { marks.push("i") }
+                if look.strike { marks.push("s") }
+                if look.code { marks.push("c") }
+                if look.mark { marks.push("m") }
+                if look.under { marks.push("u") }
+                if look.shift > 0 { marks.push("^") }
+                if look.shift < 0 { marks.push("_") }
+                if look.link > 0 { marks.push("@${d.links[look.link - 1]}") }
+                out.push(if marks.is_empty() { text.clone() } else { "{$marks:$text}" })
+            }
+            .Break => out.push("⏎")
+            .Math { src } => out.push("{math:$src}")
+            .Display { src } => out.push("{display:$src}")
+            .Pic { pic, .. } => out.push("{img:${d.pics[pic].src}|${d.pics[pic].alt}|${d.pics[pic].w}}")
+        }
+    }
+    out
+}
+
+fn same(name: str, source: str, want: str) needs { std.test.Asserts } {
+    let got = outline(source)
+    std.r#test.assert_eq("$name\n--- salió\n$got--- se esperaba\n$want", got, want)
+}
+
+test "títulos, énfasis, enlaces e imágenes" {
+    same("títulos", "# Hola *mundo*\n\n## Hola mundo\n\nOtro\n===\n\n# Hola mundo\n", "H1#hola-mundo Hola {i:mundo}\nH2#hola-mundo-1 Hola mundo\nH1#otro Otro\nH1#hola-mundo-2 Hola mundo\n")
+    same("énfasis", "**a** _b_ ~~c~~ `d` ***e***", "P {b:a} {i:b} {s:c} {c:d} {bi:e}\n")
+    same("enlaces", "[x](a.md) <https://b.co> www.c.co ![foto](f.png \"t\")", "P {@a.md:x} {@https://b.co:https://b.co} {@https://www.c.co:www.c.co} {img:f.png|foto|0.0}\n")
+    same("saltos", "a  \nb\nc", "P a⏎b c\n")
+    same("entidades", "a &amp; b &copy; \\*no\\*", "P a & b © *no*\n")
+}
+
+test "listas, tareas, citas y avisos" {
+    same("listas", "- a\n  - b\n- c\n\n3. d\n4. e\n", "  * P a\n    * P b\n  * P c\n  3. P d\n  4. P e\n")
+    same("tareas", "- [x] a\n- [ ] b\n", "  [x] P a\n  [ ] P b\n")
+    same("vacío", "-\n- a\n", "  * P \n  * P a\n")
+    same("citas", "> a\n>\n> > b\n\nc", "> P a\n> > P b\nP c\n")
+    same("avisos", "> [!WARNING]\n> cuidado\n", "> A \n> P cuidado\n")
+    same("aviso con título", "> [!tip] Un truco\n> texto\n", "> A Un truco\n> P texto\n")
+}
+
+test "código y tablas" {
+    same("código", "```js\nlet a = `$$x$$`\n[^1] :tada: ==b==\n```\n\n    sangría\n", "C(js) let a = `$$x$$`|[^1] :tada: ==b==\nC() sangría\n")
+    same("tabla", "| a | b |\n|:-:|--:|\n| 1 | `x\\|y` |\n| 2 |\n", "T+ / a; b; / 1; {c:x|y}; / 2; ;\n")
+    same("código en línea", "usa `$$a$$ y $$b$$` y `==x==`", "P usa {c:$$a$$ y $$b$$} y {c:==x==}\n")
+}
+
+test "extensiones: cabecera, fórmulas, notas, resaltado y emojis" {
+    same("cabecera", "---\ntitle: \"Hola\"\ntags:\n  - a\n  - b\n---\n# X\n", "T / {b:title}; Hola; / {b:tags}; a, b;\nH1#x X\n")
+    same("no es cabecera", "---\nhola\n---\n", "---\nH2#hola hola\n")
+    same("fórmulas", "sea $$a_1 * b_2$$ y \\(c\\)\n\n$$$$\nx^2\n$$$$\n", "P sea {math:a_1 * b_2} y {math:c}\nM x^2\n")
+    same("dinero", "cuesta $$5 y luego $$10", "P cuesta $$5 y luego $$10\n")
+    same("notas", "uno[^b] dos[^a] tres[^b]\n\n[^a]: nota **a**\n[^b]: nota b\n", "P uno{^:[1]} dos{^:[2]} tres{^:[1]}\n---\n  1. P nota b\n  2. P nota {b:a}\n")
+    same("resaltado y emoji", "==ojo== :rocket: :nada:", "P {m:ojo} 🚀 :nada:\n")
+}
+
+test "HTML de un README" {
+    same("centrado", "<div align=\"center\">\n\n# T\n\n<img src='a.png' width=\"120\" alt=\"A\">\n\n</div>\n\nfin", "H1#t T\ncentro P {img:a.png|A|120.0} \nP fin\n")
+    same("en línea", "pulsa <kbd>Q</kbd>, H<sub>2</sub>O <u>x</u><br>y", "P pulsa {c:Q}, H{_:2}O {u:x}⏎y\n")
+    same("detalles", "<details>\n<summary>Más</summary>\n\ndentro\n\n</details>\n", "P {b:Más}\nP dentro\n")
+    same("tabla html", "<table><tr><th>a</th></tr><tr><td><b>1</b></td></tr></table>", "T+ / a; / {b:1};\n")
+    same("nada peligroso", "<script>alert(1)</script>\n\n<!-- x -->\n\nok", "P ok\n")
+}

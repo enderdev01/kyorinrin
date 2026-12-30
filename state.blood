@@ -1,0 +1,679 @@
+namespace kyorinrin
+
+// Lo que la app sabe y cómo cambia. Nada de aquí toca el disco ni la ventana.
+
+pub const NAME: str = "Kyorinrin"
+pub const APP_ID: str = "dev.onilabs.kyorinrin"
+
+/// Hace de ruta para lo que se pegó o se escribe desde cero: todavía no es un archivo.
+pub const UNTITLED: str = "Sin título"
+const SIDEBAR: f32 = 240.0
+/// Lo que la mascota sigue moviéndose, en nanosegundos.
+const LIVELY: u64 = 12000000000
+/// Alto de la franja de arriba, con el nombre del archivo.
+const HEADER: f32 = 48.0
+const COLUMN: f32 = 700.0
+const MARGIN_TOP: f32 = 22.0
+const MARGIN_BOTTOM: f32 = 90.0
+const ZOOMS: [f32; 8] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6, 1.8]
+const NORMAL: u64 = 2
+const MAX_RECENTS: u64 = 6
+
+/// Un sitio del texto: qué trozo, qué byte y dónde cae.
+@derive(Copy, Eq)
+pub struct Spot { text: u64, byte: u64, x: f32 }
+
+@derive(Copy)
+pub struct Glide { from: f32, at: u64 }
+
+pub enum Msg {
+    Resized { w: f32, h: f32, focused: bool }
+    Tick
+    Ask
+    /// En Windows el diálogo de archivos no elige carpetas.
+    AskFolder
+    /// Un documento o una carpeta.
+    Load { path: str }
+    /// Abre o cierra una carpeta del árbol.
+    Fold { path: str }
+    Climb { dy: f32 }
+    /// La barra lateral enseña el índice del documento o los archivos de la carpeta.
+    Outline { on: bool }
+    /// El documento siguiente o el anterior de la carpeta.
+    Next { down: bool }
+    /// Leer lo que hay en el portapapeles.
+    Paste
+    Pasted { text: str }
+    /// Un documento en blanco, listo para escribir.
+    New
+    /// Entra en el editor o sale de él.
+    Edit
+    /// El texto del editor cambió.
+    Typed { text: str }
+    Save
+    Quit
+    Close
+    Back
+    Wheel { dy: f32, precise: bool }
+    By { dy: f32 }
+    Sheet { down: bool }
+    Top
+    End
+    Go { y: f32 }
+    Bar { share: f32 }
+    BarEnd
+    Zoom { step: i64 }
+    Link { link: u64 }
+    Follow { to: str }
+    CopyCode { index: u64 }
+    Press { x: f32, y: f32, clicks: u32 }
+    Drag { x: f32, y: f32 }
+    Release { x: f32, y: f32 }
+    Over { cursor: ui.PointerCursor }
+    Copy
+    All
+    Expire { id: u64 }
+    /// El puntero entra en el aviso o sale de él.
+    Hold { on: bool }
+    Dismiss
+}
+
+pub struct State {
+    w: f32 = 1120.0
+    h: f32 = 780.0
+    focused: bool = true
+    look: Scheme
+    /// Sin animaciones: lo pide el sistema o son capturas.
+    still: bool = false
+    zoom: u64 = NORMAL
+    path: str = ""
+    /// La carpeta abierta, sin barra al final, y sus documentos.
+    folder: str = ""
+    files: Vec<str> = []
+    closed: Vec<str> = []
+    leaves: Vec<Leaf> = []
+    tree_y: f32 = 0.0
+    outline: bool = false
+    /// Lo último que se pegó, por si se vuelve a ello.
+    pasted: str = ""
+    /// El Markdown tal como está ahora, con saltos de línea «\n», y como quedó en el disco.
+    source: str = ""
+    saved: str = ""
+    dirty: bool = false
+    /// Cómo eran los saltos y el principio del archivo, para guardarlo igual.
+    crlf: bool = false
+    bom: bool = false
+    /// No es UTF-8: guardarlo lo estropearía, así que solo se lee.
+    frozen: bool = false
+    /// Sube cada vez que cambia lo que habría que recuperar.
+    version: u64 = 0
+    /// Lo que se ve es la página de bienvenida.
+    tour: bool = false
+    /// Las líneas del Markdown que son títulos, y su ancla.
+    titles: Vec<(u64, str)> = []
+    editing: bool = false
+    /// Cuánto se ha abierto el editor, de 0 a 1.
+    part: f32 = 0.0
+    slide: Option<Glide> = .None
+    /// El editor se abre desde el inicio: la barra lateral no asoma solo para irse.
+    bare: bool = false
+    /// Repartir este documento tarda más que un fotograma: el editor se abre sin deslizarse.
+    heavy: bool = false
+    /// Hay letras nuevas que la hoja todavía no enseña.
+    unread: bool = false
+    doc: Doc = Doc {}
+    pics: Vec<Loaded> = []
+    page: Page = Page {}
+    /// Falta volver a repartir el documento.
+    stale: bool = false
+    scroll: f32 = 0.0
+    glide: Option<Glide> = .None
+    now: u64 = 0
+    born: u64 = 0
+    /// Desde cuándo se mueve la mascota: al rato se queda quieta y no gasta.
+    lively: u64 = 0
+    recents: Vec<str> = []
+    history: Vec<(str, f32)> = []
+    /// El último aviso. El texto se queda mientras se apaga.
+    notice: str = ""
+    telling: bool = false
+    notices: u64 = 0
+    /// El último aviso con la cuenta atrás puesta.
+    told: u64 = 0
+    /// El aviso cuenta algo que no salió, no algo hecho.
+    alarm: bool = false
+    /// El puntero está sobre el aviso: no se va mientras se lee.
+    held: bool = false
+    due: bool = false
+    /// Código recién copiado.
+    copied: Option<u64> = .None
+    selection: Option<(Spot, Spot)> = .None
+    /// Dónde se pulsó y por dónde va el puntero: la ventana mide a qué letra corresponden.
+    press: Option<(f32, f32)> = .None
+    drag: Option<(f32, f32)> = .None
+    word: bool = false
+    /// Se está arrastrando la barra de desplazamiento.
+    barring: bool = false
+    cursor: ui.PointerCursor = .Default
+    // Encargos para la ventana.
+    /// Lo que se pidió con cambios sin guardar: antes hay que preguntar.
+    pending: Option<Msg> = .None
+    /// Poner `source` en el editor.
+    fill: bool = false
+    write: bool = false
+    quit: bool = false
+    ask: bool = false
+    ask_folder: bool = false
+    /// Mirar si la carpeta tiene documentos nuevos.
+    rescan: bool = false
+    paste: bool = false
+    load: Option<str> = .None
+    /// Tras cargar: la altura a la que volver o el título al que ir.
+    arrive: f32 = 0.0
+    anchor: str = ""
+    open: str = ""
+    clipboard: str = ""
+    save: bool = false
+}
+
+/// La mitad de la ventana: el editor abierto del todo.
+pub fn State.half(s: State) -> f32 { std.f32.floor(s.w / 2.0) }
+/// Dónde acaba la barra lateral, que sale por la izquierda mientras se abre el editor.
+/// Lo que mide la barra lateral. Sin documento no hay: el inicio ya ofrece lo mismo.
+pub fn State.nav(s: State) -> f32 { if s.path.is_empty() || s.bare { 0.0 } else { SIDEBAR } }
+pub fn State.side(s: State) -> f32 { s.nav() * (1.0 - s.part) }
+/// Dónde empieza la hoja. Todo se mueve con esta línea.
+pub fn State.divider(s: State) -> f32 { s.nav() + (s.half() - s.nav()) * s.part }
+pub fn State.pane(s: State) -> f32 { std.num.max(s.w - s.divider(), 100.0) }
+pub fn State.view_h(s: State) -> f32 { std.num.max(s.h - HEADER, 100.0) }
+pub fn State.scale(s: State) -> f32 { ZOOMS[s.zoom] }
+pub fn State.column(s: State) -> f32 { std.num.min(COLUMN * s.scale(), s.pane() - 2.0 * std.num.clamp(s.pane() * 0.08, 24.0, 48.0)) }
+pub fn State.left(s: State) -> f32 { std.f32.floor((s.pane() - s.column()) / 2.0) }
+pub fn State.reach(s: State) -> f32 { std.num.max(s.page.h + MARGIN_TOP + MARGIN_BOTTOM - s.view_h(), 0.0) }
+pub fn State.name(s: State) -> str { if s.tour { "Bienvenida" } else { file_name(s.path) } }
+
+/// La última parte de una ruta, con cualquiera de las dos barras.
+pub fn file_name(path: str) -> str {
+    let p = tidy(path)
+    let from = p.rfind("/") ?? return p
+    p[from + 1..p.len()].clone()
+}
+
+/// La altura que se ve ahora, a mitad de un deslizamiento.
+pub fn State.offset(s: State, now: u64) -> f32 {
+    let .Some(g) = s.glide else { return s.scroll }
+    let t = (now - std.num.min(g.at, now)).to_f32() / 280000000.0
+    let left = 1.0 - std.num.clamp(t, 0.0, 1.0)
+    s.scroll + (g.from - s.scroll) * left * left * left
+}
+
+fn State.move_to(mut s: State, y: f32, smooth: bool) {
+    let from = s.offset(s.now)
+    s.scroll = std.num.clamp(y, 0.0, s.reach())
+    s.glide = if smooth && !s.still && std.f32.abs(from - s.scroll) > 1.0 { .Some(Glide { from, at: s.now }) } else { .None }
+}
+
+/// El título de la sección que se está leyendo.
+pub fn State.reading(s: State) -> Option<u64> {
+    let found: Option<u64> = .None
+    let line = s.scroll + s.view_h() * 0.22
+    for i in 0..s.page.heads.len() { if s.page.heads[i].y + MARGIN_TOP <= line || i == 0 { found = .Some(i) } }
+    // Al final del documento, los últimos títulos ya no llegan arriba.
+    if s.reach() > 0.0 && s.scroll >= s.reach() - 1.0 { found = if s.page.heads.is_empty() { .None } else { .Some(s.page.heads.len() - 1) } }
+    found
+}
+
+fn State.tell(mut s: State, text: str) { s.notice = text.clone(); s.notices += 1; s.telling = true; s.alarm = true; s.due = false }
+/// Lo mismo, para lo que salió bien.
+fn State.done(mut s: State, text: str) { s.tell(text); s.alarm = false }
+/// Lo que dura un aviso, en milisegundos: lo que se tarda en leerlo.
+pub fn State.linger(s: State) -> u64 { std.num.clamp(1500 + 55 * s.notice.len(), 2000, 6000) }
+fn State.dismiss(mut s: State) { s.telling = false; s.copied = .None; s.held = false; s.due = false }
+
+/// Hay texto que no está en ningún archivo: si la app se cierra, hay que poder recuperarlo.
+pub fn State.unsafe_text(s: State) -> bool { s.dirty || s.path == UNTITLED && !s.tour && !s.source.trim().is_empty() }
+
+/// La copia de seguridad: de qué documento es, cómo está en el disco y cómo quedó aquí. Delante, lo que mide cada parte.
+pub fn State.draft(s: State) -> str {
+    let base = s.encoded(s.saved)
+    "${s.path.len()} ${base.len()} ${s.source.len()}\n${s.path}$base${s.source}"
+}
+
+/// Al revés que `draft`. Nada si está a medias.
+pub fn undraft(text: str) -> Option<(str, str, str)> {
+    let from = text.find("\n") ?? return .None
+    let sizes = text[0..from].clone().split(" ")
+    if sizes.len() != 3 { return .None }
+    let a = from + 1 + (std.num.parse_u64(sizes[0]) ?? return .None)
+    let b = a + (std.num.parse_u64(sizes[1]) ?? return .None)
+    let c = b + (std.num.parse_u64(sizes[2]) ?? return .None)
+    if c != text.len() || a == from + 1 { return .None }
+    .Some((text[from + 1..a].clone(), text[a..b].clone(), text[b..c].clone()))
+}
+
+/// Falso mientras haya cambios sin guardar y `msg` los perdería. Salir no pierde nada: queda la copia de seguridad.
+fn State.loses(s: State, msg: Msg) -> bool {
+    s.dirty && match msg { .Load { .. } | .Next { .. } | .New | .Close => true, .Pasted { text } => !text.trim().is_empty(), .Back => !s.history.is_empty(), _ => false }
+}
+
+/// Abre o cierra el editor desde donde esté: se puede cambiar de idea a mitad de camino.
+fn State.edit(mut s: State, on: bool) {
+    s.editing = on
+    if on { s.fill = true }
+    if s.still || s.heavy { s.slide = .None; s.bare = false; s.part = if on { 1.0 } else { 0.0 }; s.stale = true } else { s.slide = .Some(Glide { from: s.part, at: s.now }) }
+}
+
+/// Mueve la línea que separa las dos mitades.
+fn State.advance(mut s: State) {
+    let .Some(g) = s.slide else { return }
+    let goal: f32 = if s.editing { 1.0 } else { 0.0 }
+    let t = std.num.clamp((s.now - std.num.min(g.at, s.now)).to_f32() / (if s.editing { 360000000.0f32 } else { 280000000.0 }), 0.0, 1.0)
+    s.part = if t >= 1.0 { goal } else { g.from + (goal - g.from) * ease_both(t) }
+    if t >= 1.0 { s.slide = .None; s.bare = false }
+    s.stale = true
+}
+
+/// Arranca y frena suave, de 0 a 1.
+fn ease_both(t: f32) -> f32 { if t < 0.5 { 4.0 * t * t * t } else { let left = 2.0 - 2.0 * t; 1.0 - left * left * left / 2.0 } }
+
+pub fn State.apply(mut s: State, move msg: Msg) {
+    if s.loses(msg) { s.pending = .Some(msg); return }
+    match msg {
+        .Resized { w, h, focused } => {
+            if w != s.w || h != s.h {
+                if w != s.w { s.stale = true }
+                s.w = w
+                s.h = h
+                if !s.stale { let y = s.scroll; s.move_to(y, false) }
+                let y = s.tree_y
+                s.climb(y)
+            }
+            // Al volver a la ventana, la mascota se despierta.
+            if focused && !s.focused && s.now > s.lively + LIVELY { s.lively = s.now }
+            if focused && !s.focused && !s.folder.is_empty() { s.rescan = true }
+            s.focused = focused
+        }
+        .Tick => s.advance()
+        .Ask => s.ask = true
+        .AskFolder => s.ask_folder = true
+        .Fold { path } => { if s.closed.contains(path) { s.closed.retain { c => c != path } } else { s.closed.push(path) }; s.replant() }
+        .Climb { dy } => { let y = s.tree_y + dy; s.climb(y) }
+        .Outline { on } => s.outline = on
+        .Next { down } => if s.neighbour(down) is .Some(path) { s.apply(.Load { path }) }
+        .Load { path } => { s.arrive = 0.0; s.anchor = ""; s.load = .Some(path) }
+        .Paste => s.paste = true
+        .Pasted { text } => if text.trim().is_empty() { s.tell("No hay texto que pegar: copia antes un Markdown.") } else { s.pasted = text; s.apply(.Load { path: UNTITLED }) }
+        .New => { s.pasted = ""; s.arrive = 0.0; s.anchor = ""; s.load = .Some(UNTITLED); if !s.editing { s.bare = s.path.is_empty(); s.edit(true) } }
+        .Edit => if !s.path.is_empty() {
+            if s.frozen { s.tell("Este archivo no está en UTF-8: aquí solo se puede leer.") } else { s.edit(!s.editing) }
+        }
+        .Typed { text } => { s.source = text; s.version += 1; s.dirty = s.source != s.saved; s.titles = title_lines(s.source); s.unread = true }
+        .Save => if s.dirty || s.path == UNTITLED { s.write = true }
+        .Quit => s.quit = true
+        .Close => { s.clear(); s.path = ""; s.tour = false; s.folder = ""; s.files = []; s.closed = []; s.leaves = []; s.history = []; s.born = s.now; s.lively = s.now; s.show_source(""); if s.editing { s.edit(false) } }
+        .Back => if !s.history.is_empty() {
+            let (path, y) = s.history.pop() ?? ("", 0.0)
+            s.arrive = y
+            s.anchor = ""
+            s.load = .Some(path)
+        }
+        .Wheel { dy, precise } => { let y = s.scroll + dy; s.move_to(y, !precise) }
+        .By { dy } => { let y = s.scroll + dy; s.move_to(y, true) }
+        .Sheet { down } => { let step = s.view_h() - 60.0; let y = s.scroll + (if down { step } else { 0.0 - step }); s.move_to(y, true) }
+        .Top => s.move_to(0.0, true)
+        .End => { let y = s.reach(); s.move_to(y, true) }
+        .Go { y } => s.move_to(y + MARGIN_TOP - 14.0, true)
+        .BarEnd => s.barring = false
+        .Bar { share } => { s.barring = true; let y = share * s.reach(); s.move_to(y, false) }
+        .Zoom { step } => {
+            let next = if step == 0 { NORMAL } else { std.num.clamp(s.zoom.to_i64() + step, 0, ZOOMS.len.to_i64() - 1).to_u64() }
+            if next != s.zoom { s.zoom = next; s.stale = true; s.save = true }
+        }
+        .Link { link } => { let to = s.doc.links[link - 1].clone(); s.follow(to) }
+        .Follow { to } => s.follow(to)
+        .CopyCode { index } => {
+            s.clipboard = s.page.codes[index].text.clone()
+            s.copied = .Some(index)
+            s.done("Código copiado")
+        }
+        .Press { x, y, clicks } => { s.press = .Some((x, y)); s.drag = .None; s.word = clicks == 2u32; s.selection = .None }
+        .Drag { x, y } => if s.press.is_some() { s.drag = .Some((x, y)) }
+        .Release { x, y } => {
+            if s.press is .Some((px, py)) {
+                let moved = std.f32.abs(px - x) + std.f32.abs(py - y) > 4.0
+                if !moved && !s.word { if s.link_at(x, y) is .Some(link) { let to = s.doc.links[link - 1].clone(); s.follow(to) } }
+            }
+            s.press = .None
+        }
+        .Over { cursor } => s.cursor = cursor
+        .Copy => { let text = s.selected(); if !text.is_empty() { s.clipboard = text; s.done("Copiado") } }
+        .All => {
+            let last: Option<u64> = .None
+            let first: Option<u64> = .None
+            for i in 0..s.page.texts.len() { if !s.page.texts[i].free { if first.is_none() { first = .Some(i) }; last = .Some(i) } }
+            if first is .Some(a) { if last is .Some(b) { s.selection = .Some((Spot { text: a, byte: 0, x: 0.0 }, Spot { text: b, byte: s.page.texts[b].text.len(), x: s.page.texts[b].at.w })) } }
+        }
+        .Expire { id } => if id == s.notices { if s.held { s.due = true } else { s.dismiss() } }
+        // Al soltarlo, otra cuenta entera.
+        .Hold { on } => { s.held = on; if !on && s.due { s.due = false; s.notices += 1 } }
+        .Dismiss => s.dismiss()
+    }
+}
+
+/// Un punto de la ventana en las medidas del documento.
+pub fn State.to_page(s: State, x: f32, y: f32) -> (f32, f32) { (x - s.left(), y - MARGIN_TOP + s.scroll) }
+
+pub fn State.link_at(s: State, x: f32, y: f32) -> Option<u64> {
+    let (px, py) = s.to_page(x, y)
+    for t in s.page.texts { if t.link > 0 && inside(t.at, px, py) { return .Some(t.link) } }
+    for p in s.page.shots { if p.link > 0 && inside(p.at, px, py) { return .Some(p.link) } }
+    .None
+}
+
+fn inside(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
+
+/// Flecha, mano o cursor de texto, según lo que haya debajo.
+pub fn State.cursor_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
+    if s.link_at(x, y).is_some() { return .Pointer }
+    let (px, py) = s.to_page(x, y)
+    for t in s.page.texts { if !t.free && inside(t.at, px, py) { return .Text } }
+    .Default
+}
+
+/// Los dos extremos de lo elegido, en el orden del documento.
+pub fn State.range(s: State) -> Option<(Spot, Spot)> {
+    let .Some((a, b)) = s.selection else { return .None }
+    if a == b { return .None }
+    if a.text > b.text || a.text == b.text && a.byte > b.byte { .Some((b, a)) } else { .Some((a, b)) }
+}
+
+pub fn State.selected(s: State) -> str {
+    let .Some((a, b)) = s.range() else { return "" }
+    let out = ""
+    for i in a.text..b.text + 1 {
+        let t = s.page.texts[i]
+        if t.free { continue }
+        if i > a.text { out.push(match t.join { .None => "", .Space => " ", .Tab => "\t", .Line => "\n", .Block => "\n\n" }) }
+        out.push(t.text[(if i == a.text { a.byte } else { 0 })..(if i == b.text { b.byte } else { t.text.len() })])
+    }
+    out
+}
+
+@derive(Eq)
+pub enum Target { Heading { slug: str }, File { path: str, slug: str }, Web { url: str }, Refused { why: str } }
+
+/// A dónde lleva un enlace. Solo la web, el correo y otros Markdown: abrir cualquier archivo podría ejecutar un programa.
+pub fn target(link: str, from: str) -> Target {
+    let l = link.trim()
+    if l.starts_with("#") { return .Heading { slug: decoded(l[1..l.len()].clone()) } }
+    let low = std.text.ascii_lower_str(l)
+    if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") {
+        for c in std.text.chars(l) { if c <= 32u32 || c == 34u32 || c == 127u32 { return .Refused { why: "Ese enlace está mal escrito." } } }
+        return .Web { url: l }
+    }
+    let cut = l.find("#") ?? l.len()
+    let slug = if cut < l.len() { decoded(l[cut + 1..l.len()].clone()) } else { "" }
+    let path = l[0..cut].clone()
+    if is_markdown(path) { if beside(from, path) is .Some(full) { return .File { path: full, slug } } }
+    .Refused { why: "Kyorinrin solo abre páginas web y otros documentos Markdown." }
+}
+
+pub fn is_markdown(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    for end in [".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt"] { if low.ends_with(end) { return true } }
+    false
+}
+
+/// Una ruta escrita en un documento, junto a él. Nada si es de la red.
+pub fn beside(doc: str, link: str) -> Option<str> {
+    let l = decoded(link).replace("\\", "/")
+    if l.starts_with("//") || l.is_empty() { return .None }
+    let colon = l.find(":") ?? l.len()
+    // «C:/…» es una unidad de Windows; con cualquier otra cosa delante de «:» no es un archivo.
+    if colon < l.len() && !(std.os.windows() && colon == 1) { return .None }
+    if l.starts_with("/") || colon == 1 { return .Some(l) }
+    if doc == UNTITLED { return .None }
+    let base = doc.replace("\\", "/")
+    let folder = base.rfind("/") ?? return .Some(l)
+    .Some("${base[0..folder]}/$l")
+}
+
+/// Quita los «%20» y lo que va tras «?».
+fn decoded(s: str) -> str {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 63u8 { break }
+        if b == 37u8 && i + 2 < s.len() + 0 && digit(s.byte(i + 1)) < 16u8 && digit(s.byte(i + 2)) < 16u8 { bytes.push(digit(s.byte(i + 1)) * 16u8 + digit(s.byte(i + 2))); i += 3; continue }
+        bytes.push(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+fn digit(b: u8) -> u8 { if b >= 48u8 && b <= 57u8 { b - 48u8 } else if b >= 97u8 && b <= 102u8 { b - 87u8 } else if b >= 65u8 && b <= 70u8 { b - 55u8 } else { 255u8 } }
+
+fn State.follow(mut s: State, link: str) {
+    match target(link, s.path) {
+        .Heading { slug: to } => if !s.jump(to) { s.tell("Ese título no está en el documento.") }
+        .File { path, slug: to } => {
+            if s.dirty { s.pending = .Some(.Follow { to: link.clone() }); return }
+            let here = (s.path.clone(), s.scroll)
+            s.history.push(here)
+            s.arrive = 0.0
+            s.anchor = to
+            s.load = .Some(path)
+        }
+        .Web { url } => s.open = url
+        .Refused { why } => s.tell(why)
+    }
+}
+
+/// Va a un título por su ancla. Falso si no existe.
+pub fn State.jump(mut s: State, to: str) -> bool {
+    let want = std.text.lower(to)
+    for h in s.page.heads { if h.slug == to || h.slug == want { let y = h.y; s.apply(.Go { y }); return true } }
+    to.is_empty() || to == "top"
+}
+
+/// Quita el documento de la vista.
+fn State.clear(mut s: State) {
+    s.doc = Doc {}
+    s.pics = []
+    s.page = Page {}
+    s.stale = false
+    s.scroll = 0.0
+    s.glide = .None
+    s.selection = .None
+    s.press = .None
+    s.dismiss()
+}
+
+/// El Markdown de un documento recién abierto.
+pub fn State.show_source(mut s: State, raw: str) {
+    s.bom = raw.starts_with("\u{feff}")
+    s.crlf = raw.contains("\r\n")
+    s.source = (if s.bom { raw[3..raw.len()].clone() } else { raw.clone() }).replace("\r\n", "\n").replace("\r", "\n")
+    s.saved = s.source.clone()
+    s.version += 1
+    s.titles = title_lines(s.source)
+    s.dirty = false
+    s.unread = false
+    s.frozen = false
+    s.fill = s.editing
+}
+
+/// Lo que se escribe en el disco, con los saltos de línea que tenía.
+pub fn State.encoded(s: State, text: str) -> str {
+    let body = if s.crlf { text.replace("\n", "\r\n") } else { text.clone() }
+    if s.bom { "\u{feff}$body" } else { body }
+}
+
+/// Las líneas que son un título con «#», sin contar las de un bloque de código.
+fn title_lines(source: str) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let fence = ""
+    let n: u64 = 0
+    for line in source.split("\n") {
+        let t = line.trim()
+        if !fence.is_empty() { if t.starts_with(fence) { fence = "" } }
+        else if t.starts_with("```") { fence = "```" }
+        else if t.starts_with("~~~") { fence = "~~~" }
+        else {
+            let k: u64 = 0
+            while k < t.len() && t.byte(k) == 35u8 { k += 1 }
+            if k > 0 && k <= 6 && k < t.len() && t.byte(k) == 32u8 { out.push((n, slug(t[k..t.len()].trim()))) }
+        }
+        n += 1
+    }
+    out
+}
+
+/// Qué altura de la hoja corresponde a cada línea: los títulos casan y entre ellos se reparte.
+fn State.pairs(s: State) -> Vec<(f32, f32)> {
+    let lines: f32 = 1.0
+    for i in 0..s.source.len() { if s.source.byte(i) == 10u8 { lines = lines + 1.0 } }
+    let out: Vec<(f32, f32)> = [(0.0f32, 0.0f32)]
+    let from: u64 = 0
+    for t in s.titles {
+        // Los títulos escritos en HTML no están en `titles`: se saltan.
+        for i in from..s.page.heads.len() { if !t.1.is_empty() && s.page.heads[i].slug.starts_with(t.1) { if t.0 > 0 { out.push((t.0.to_f32(), s.page.heads[i].y + MARGIN_TOP)) }; from = i + 1; break } }
+    }
+    out.push((lines, s.page.h + MARGIN_TOP + MARGIN_BOTTOM))
+    out
+}
+
+pub fn State.height_of(s: State, line: f32) -> f32 {
+    let p = s.pairs()
+    for i in 1..p.len() { if line <= p[i].0 || i + 1 == p.len() { return p[i - 1].1 + (p[i].1 - p[i - 1].1) * std.num.clamp((line - p[i - 1].0) / std.num.max(p[i].0 - p[i - 1].0, 0.01), 0.0, 1.0) } }
+    0.0
+}
+
+pub fn State.line_at(s: State, y: f32) -> f32 {
+    let p = s.pairs()
+    for i in 1..p.len() { if y <= p[i].1 || i + 1 == p.len() { return p[i - 1].0 + (p[i].0 - p[i - 1].0) * std.num.clamp((y - p[i - 1].1) / std.num.max(p[i].1 - p[i - 1].1, 0.01), 0.0, 1.0) } }
+    0.0
+}
+
+/// La hoja acompaña al editor: `line` está a esa parte (`share`) de su alto.
+pub fn State.accompany(mut s: State, line: f32, share: f32) { let y = s.height_of(line) - share * s.view_h(); s.move_to(y, false) }
+
+/// Que se vea lo que se está escribiendo.
+pub fn State.reveal(mut s: State, line: f32) {
+    let y = s.height_of(line)
+    if y < s.scroll + 24.0 || y > s.scroll + s.view_h() - 60.0 { s.move_to(y - s.view_h() * 0.45, true) }
+}
+
+/// Cambia lo que se lee por lo que se acaba de escribir, sin mover la hoja.
+pub fn State.retype(mut s: State, move doc: Doc, move pics: Vec<Loaded>, host: u64) needs { ui.engine.HostTextProbe } {
+    s.doc = move doc
+    s.pics = move pics
+    s.unread = false
+    s.copied = .None
+    let (y, glide) = (s.scroll, s.glide)
+    s.stale = true
+    s.settle(host)
+    s.scroll = std.num.clamp(y, 0.0, s.reach())
+    s.glide = glide
+}
+
+/// Abre una carpeta. El documento que se verá de ella se carga aparte.
+pub fn State.enter(mut s: State, path: str, move files: Vec<str>) {
+    s.folder = tidy(path)
+    s.files = move files
+    s.closed = []
+    s.tree_y = 0.0
+    s.outline = false
+    s.replant()
+    s.remember("${s.folder}/")
+}
+
+/// Lo que acaba de abrirse o guardarse pasa a ser lo más reciente. Una carpeta acaba en «/», y cuenta por todos sus documentos.
+pub fn State.remember(mut s: State, path: str) {
+    if s.inside_folder(path) is .Some(rel) { if !rel.is_empty() { return } }
+    s.recents.retain { r => r != path }
+    s.recents.insert(0, path.clone()) ?? ()
+    s.recents.truncate(MAX_RECENTS)
+    s.save = true
+}
+
+/// Pone un documento recién leído.
+pub fn State.show(mut s: State, path: str, move doc: Doc, move pics: Vec<Loaded>) {
+    s.clear()
+    s.path = path.clone()
+    s.tour = false
+    s.doc = move doc
+    s.pics = move pics
+    s.stale = true
+    if path != UNTITLED { s.remember(path) }
+    s.point()
+}
+
+/// Reparte otra vez el documento sin perder por dónde se iba.
+pub fn State.settle(mut s: State, host: u64) needs { ui.engine.HostTextProbe } {
+    if !s.stale { return }
+    s.stale = false
+    let share = if s.page.h > 0.0 { s.scroll / s.page.h } else { 0.0 }
+    s.page = layout(s.doc, s.pics, s.look, s.scale(), s.column(), host)
+    s.selection = .None
+    s.glide = .None
+    let y = if s.arrive > 0.0 { s.arrive } else { share * s.page.h }
+    s.scroll = std.num.clamp(y, 0.0, s.reach())
+    s.arrive = 0.0
+    if !s.anchor.is_empty() { let to = std.mem.take(mut s.anchor); let _ = s.jump(to); s.glide = .None }
+}
+
+/// La letra más cercana a un punto de la ventana.
+pub fn State.spot(s: State, x: f32, y: f32, host: u64) -> Option<Spot> needs { ui.engine.HostTextProbe } {
+    let (px, py) = s.to_page(x, y)
+    let best: Option<u64> = .None
+    let far: f32 = 0.0
+    for i in 0..s.page.texts.len() {
+        let t = s.page.texts[i]
+        if t.free { continue }
+        let dy = std.num.max(std.num.max(t.at.y - py, py - t.at.y - t.at.h), 0.0)
+        let dx = std.num.max(std.num.max(t.at.x - px, px - t.at.x - t.at.w), 0.0)
+        let d = dy * 1000.0 + dx
+        if best.is_none() || d < far { best = .Some(i); far = d }
+    }
+    let .Some(i) = best else { return .None }
+    let t = s.page.texts[i]
+    let (byte, at): (u64, f32) = (0, 0.0)
+    while byte < t.text.len() {
+        let next = std.num.min(byte + std.text.scalar_len(t.text.byte(byte)), t.text.len())
+        let w = ui.engine.HostTextProbe.measure(host, t.text[0..next], t.size, t.face.to_u32())
+        if t.at.x + (at + w) / 2.0 > px { break }
+        byte = next
+        at = w
+    }
+    .Some(Spot { text: i, byte, x: at })
+}
+
+/// Convierte lo que hizo el puntero en letras elegidas. Verdadero si cambió algo.
+pub fn State.trace(mut s: State, host: u64) -> bool needs { ui.engine.HostTextProbe } {
+    let .Some((x, y)) = s.press else { return false }
+    if s.word {
+        s.word = false
+        let .Some(at) = s.spot(x, y, host) else { return false }
+        let t = s.page.texts[at.text].text.clone()
+        let (from, to) = (at.byte, at.byte)
+        while from > 0 && !gap(t.byte(from - 1)) { from -= 1 }
+        while to < t.len() && !gap(t.byte(to)) { to += 1 }
+        let (size, face) = (s.page.texts[at.text].size, s.page.texts[at.text].face.to_u32())
+        let a = ui.engine.HostTextProbe.measure(host, t[0..from], size, face)
+        let b = ui.engine.HostTextProbe.measure(host, t[0..to], size, face)
+        s.selection = .Some((Spot { text: at.text, byte: from, x: a }, Spot { text: at.text, byte: to, x: b }))
+        s.press = .None
+        return true
+    }
+    let .Some((dx, dy)) = s.drag.take() else { return false }
+    let start: Option<Spot> = if s.selection is .Some((a, _)) { .Some(a) } else { s.spot(x, y, host) }
+    let .Some(a) = start else { return false }
+    let .Some(b) = s.spot(dx, dy, host) else { return false }
+    s.selection = .Some((a, b))
+    true
+}
+
+/// Separa palabras: lo que no es letra ni número en ASCII.
+fn gap(b: u8) -> bool { b < 128u8 && !(is_digit(b) || b >= 97u8 && b <= 122u8 || b >= 65u8 && b <= 90u8 || b == 95u8) }

@@ -1,0 +1,88 @@
+# Revisa, prueba y compila Kyorinrin para Windows en una máquina desechable. No publica nada: deja los archivos en la ejecución.
+name: Windows
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'hotfix/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: 0.0.25
+      # Huellas del instalador y del paquete de Blood: si cambian, se para.
+      INSTALLER_SHA256: d9d321a1b85fa34f6dd2ba8ebcf2ab4229d657381c043e84cebd7d6b281574df
+      BLOOD_SHA256: 5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+      # Que funcione en cualquier PC de 64 bits, no solo en los que se parecen a esta máquina.
+      BLOOD_CPU: x86-64
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar Blood
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = "$env:RUNNER_TEMP\install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $file
+          if ((Get-FileHash $file).Hash -ne $env:INSTALLER_SHA256) { throw 'El instalador de Blood no es el esperado' }
+          & $file -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_SHA256
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+
+      - name: Traer los paquetes fijados en package.lock
+        run: blood pkg fetch
+
+      - name: Revisar, probar y compilar
+        run: |
+          .\windows\compilar.ps1
+
+      - name: Armar los archivos
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = [regex]::Match((Get-Content package.blood -Raw), 'version: "([^"]+)"').Groups[1].Value
+          $name = "Kyorinrin-$version-windows-x64"
+          New-Item -ItemType Directory salida | Out-Null
+          Copy-Item windows\Kyorinrin.exe "salida\$name.exe"
+          Compress-Archive windows\Kyorinrin.exe, windows\Instalar.cmd, windows\instalar.ps1, LICENSE, AVISOS.txt "salida\$name.zip"
+          foreach ($f in "$name.exe", "$name.zip") {
+            $line = (Get-FileHash "salida\$f").Hash.ToLower() + "  $f"
+            [IO.File]::WriteAllText("$PWD\salida\$f.sha256", "$line`n")
+            $line
+          }
+
+      # La app abre el documento de ejemplo y se fotografía: así se ve en Windows sin un PC.
+      - name: Capturas
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          New-Item -ItemType Directory capturas | Out-Null
+          $app = Start-Process windows\Kyorinrin.exe -ArgumentList '--capturas', "$PWD\capturas", "$PWD\ejemplo\ejemplo.md" -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); Write-Warning 'No terminó en dos minutos' }
+          Get-ChildItem capturas | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyorinrin-windows
+          path: salida
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: capturas-windows
+          path: capturas
+          if-no-files-found: ignore
+          retention-days: 14
