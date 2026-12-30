@@ -7,4 +7,5 @@ Package {
         macos: Link { c_sources: ["mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "UniformTypeIdentifiers"] }
         windows: Link { c_sources: ["win.c"], c_flags: ["-DUNICODE", "-D_UNICODE"], libs: ["advapi32", "bcrypt", "comctl32", "comdlg32", "ole32", "shell32", "user32", "uuid"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "motion", source: .Blood }, Dep { name: "md", source: .Blood }, Dep { name: "mermaid", source: .Blood }, Dep { name: "color", source: .Blood }, Dep { name: "syntax", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "html", source: .Blood }]
+    test_deps: [Dep { name: "ui.tokens", source: .Blood }]
 }

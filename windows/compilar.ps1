@@ -1,5 +1,5 @@
 ﻿# Revisa, prueba y compila windows\Kyorinrin.exe: .\windows\compilar.ps1
-# Hace falta Blood 0.0.25, LLVM (clang y lld-link) y las herramientas de C++ de Visual Studio.
+# Hace falta Blood 0.0.28, LLVM (clang y lld-link) y las herramientas de C++ de Visual Studio.
 param([switch]$SinPruebas)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)

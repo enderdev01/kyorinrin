@@ -195,7 +195,7 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
 
 fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref, size: (f32, f32)) {
     sh.window_with(ui.app.MAIN, if s.path.is_empty() { NAME } else { s.name() }, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(size.0, size.1), min: .Some(ui.app.Size.new(720.0, 460.0)), toolbar: .Unified { sidebar_w: SIDEBAR }, tabbed: true },
+        kind: .Standard { initial_size: ui.Size.new(size.0, size.1), min: .Some(ui.Size.new(720.0, 460.0)), toolbar: .Unified { sidebar_w: SIDEBAR }, tabbed: true },
         theme: if s.look.dark { .Dark } else { .Light }, motion, capacity: 4096,
     })
     sh.on_change { info => .Resized { w: info.w, h: info.h, focused: info.focused } }

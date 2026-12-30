@@ -82,7 +82,7 @@ En Windows, `Ctrl` en vez de `⌘`.
 
 ## Compilar
 
-Hace falta [Blood](https://github.com/anomalyco/blood) 0.0.25.
+Hace falta [Blood](https://github.com/anomalyco/blood) 0.0.28.
 
 - `./check.sh` revisa y prueba.
 - `./build.sh` arma `build/Kyorinrin.app`; `./release.sh` arma y firma lo que se publica.
