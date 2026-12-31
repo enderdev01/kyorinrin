@@ -295,7 +295,7 @@ static void place_editor(void) {
     int w = open ? r.right / 2 : (int)(at_w * k), shown = open ? w : (int)(at_shown * k), h = r.bottom - (int)(at_y * k);
     SetWindowPos(pane, NULL, p.x, p.y, shown > 0 ? shown : 0, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
     int edge = (int)(20 * k);
-    SetWindowPos(text, NULL, edge, (int)(12 * k), w - edge - (int)(4 * k), h - (int)(12 * k), SWP_NOACTIVATE | SWP_NOZORDER);
+    SetWindowPos(text, NULL, edge, (int)(12 * k), w - edge - (int)(4 * k), h - 2 * (int)(12 * k), SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
 static LRESULT CALLBACK on_text(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
@@ -412,14 +412,34 @@ int32_t kyorinrin_edit_read(uint8_t *out, size_t cap) {
 }
 int32_t kyorinrin_edit_key(void) { int32_t c = command; command = 0; return c; }
 
+// Lo desplazado, lo que se ve y lo que mide el texto entero, en píxeles.
+static SCROLLINFO scrolled(void) {
+    SCROLLINFO s = { .cbSize = sizeof s, .fMask = SIF_ALL };
+    if (!GetScrollInfo(text, SB_VERT, &s)) s.nMax = s.nPos = 0, s.nPage = 0;
+    return s;
+}
+
+// Dónde empieza y dónde acaba, en las medidas del texto, el párrafo que empieza en `start`. El primero y el último llegan hasta los bordes.
+static void paragraph(const wchar_t *all, LONG n, LONG start, const SCROLLINFO *s, float *top, float *low) {
+    const wchar_t *end = start < n ? wcschr(all + start, L'\n') : NULL;
+    POINTL p = { 0, 0 };
+    if (start) SendMessageW(text, EM_POSFROMCHAR, (WPARAM)&p, start);
+    *top = start ? (float)(p.y + s->nPos) : 0;
+    *low = (float)s->nMax;
+    if (!end || end + 1 - all >= n) return;
+    SendMessageW(text, EM_POSFROMCHAR, (WPARAM)&p, end + 1 - all);
+    *low = (float)(p.y + s->nPos);
+}
+
 float kyorinrin_edit_spot(int32_t what) {
     if (!text) return 0;
-    SCROLLINFO s = { .cbSize = sizeof s, .fMask = SIF_ALL };
-    float share = 0;
-    if (GetScrollInfo(text, SB_VERT, &s) && s.nMax - (int)s.nPage > 0) share = (float)s.nPos / (float)(s.nMax - (int)s.nPage);
+    SCROLLINFO s = scrolled();
+    int rest = s.nMax - (int)s.nPage;
+    float share = rest > 0 ? (float)s.nPos / (float)rest : 0;
     if (share > 1) share = 1;
     if (what == 0) return share;
     LONG at = 0;
+    float y = 0;
     if (what == 2) {
         CHARRANGE r;
         SendMessageW(text, EM_EXGETSEL, 0, (LPARAM)&r);
@@ -429,13 +449,50 @@ float kyorinrin_edit_spot(int32_t what) {
         GetClientRect(text, &r);
         POINTL p = { 2, (LONG)(share * (float)(r.bottom - 1)) };
         at = (LONG)SendMessageW(text, EM_CHARFROMPOS, 0, (LPARAM)&p);
+        y = (float)s.nPos + share * (float)s.nPage;
     }
-    LONG n = 0;
+    LONG n = 0, start = 0;
     wchar_t *all = all_text(&n);
     float line = 0;
-    for (LONG i = 0; all && i < at && i < n; i++) if (all[i] == L'\n') line++;
+    for (LONG i = 0; all && i < at && i < n; i++) if (all[i] == L'\n') { line++; start = i + 1; }
+    // Un párrafo largo ocupa varios renglones: cuenta por dónde va.
+    if (all && what == 1 && rest > 0) {
+        float top, low;
+        paragraph(all, n, start, &s, &top, &low);
+        float part = low > top ? (y - top) / (low - top) : 0;
+        line += part < 0 ? 0 : part > 1 ? 1 : part;
+    }
     free(all);
     return line;
+}
+
+void kyorinrin_edit_scroll(float line) {
+    if (!text) return;
+    SCROLLINFO s = scrolled();
+    int rest = s.nMax - (int)s.nPage;
+    if (rest <= 0) return;
+    LONG n = 0, start = 0;
+    wchar_t *all = all_text(&n);
+    if (!all) return;
+    int left = (int)line;
+    while (left > 0) { wchar_t *next = wcschr(all + start, L'\n'); if (!next) break; start = (LONG)(next - all) + 1; left--; }
+    float top, low, y = (float)s.nMax;
+    if (left <= 0) { paragraph(all, n, start, &s, &top, &low); y = top + (low - top) * (line - (float)(int)line); }
+    free(all);
+    float to = y * (float)rest / (float)s.nMax;
+    POINT p = { 0, (LONG)(to < 0 ? 0 : to > (float)rest ? (float)rest : to) };
+    SendMessageW(text, EM_SETSCROLLPOS, 0, (LPARAM)&p);
+    // En textos muy altos RichEdit se queda corto: lo que falte, por renglones.
+    SCROLLINFO now = scrolled();
+    LONG rows = (LONG)SendMessageW(text, EM_GETLINECOUNT, 0, 0), missing = p.y - now.nPos;
+    int tall = rows > 0 ? s.nMax / rows : 0;
+    if (tall > 0 && labs(missing) > 2 * tall) SendMessageW(text, EM_LINESCROLL, 0, missing / tall);
+}
+
+int32_t kyorinrin_clock(void) {
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    return now.wHour * 60 + now.wMinute;
 }
 
 // Clave pública con la que se comprueban las versiones nuevas (RSA de 3072 bits, exponente 65537). La privada no está aquí.

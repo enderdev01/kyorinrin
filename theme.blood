@@ -23,6 +23,12 @@ pub struct Scheme {
     hairline: ui.Color,
 }
 
+/// El tema que se pide: el del sistema o uno fijo.
+@derive(Copy, Eq)
+pub enum Tone { System, Light, Dark }
+
+pub fn Tone.label(t: Tone) -> str { match t { .System => "Automático", .Light => "Claro", .Dark => "Oscuro" } }
+
 pub fn Scheme.new(dark: bool) -> Scheme {
     Scheme {
         dark,

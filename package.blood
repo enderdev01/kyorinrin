@@ -1,9 +1,9 @@
 Package {
     name: "kyorinrin"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "kyorinrin.main"
     windows: Windows { icon: "Kyorinrin.ico", product: "Kyorinrin", description: "Kyorinrin: lee y escribe Markdown", company: "Onilabs" }
-    ffi: Ffi { symbols: ["kyorinrin_setup", "kyorinrin_ready", "kyorinrin_take", "kyorinrin_hand_over", "kyorinrin_pick", "kyorinrin_copied", "kyorinrin_open", "kyorinrin_dark", "kyorinrin_still", "kyorinrin_full", "kyorinrin_name", "kyorinrin_write", "kyorinrin_question", "kyorinrin_edit_fill", "kyorinrin_edit_place", "kyorinrin_edit_hide", "kyorinrin_edit_focus", "kyorinrin_edit_revision", "kyorinrin_edit_length", "kyorinrin_edit_read", "kyorinrin_edit_key", "kyorinrin_edit_spot", "kyorinrin_genuine", "kyorinrin_clickable"]
+    ffi: Ffi { symbols: ["kyorinrin_setup", "kyorinrin_ready", "kyorinrin_take", "kyorinrin_hand_over", "kyorinrin_pick", "kyorinrin_copied", "kyorinrin_open", "kyorinrin_dark", "kyorinrin_still", "kyorinrin_full", "kyorinrin_name", "kyorinrin_write", "kyorinrin_question", "kyorinrin_edit_fill", "kyorinrin_edit_place", "kyorinrin_edit_hide", "kyorinrin_edit_focus", "kyorinrin_edit_revision", "kyorinrin_edit_length", "kyorinrin_edit_read", "kyorinrin_edit_key", "kyorinrin_edit_spot", "kyorinrin_edit_scroll", "kyorinrin_clock", "kyorinrin_genuine", "kyorinrin_clickable"]
         macos: Link { c_sources: ["mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "UniformTypeIdentifiers"] }
         windows: Link { c_sources: ["win.c"], c_flags: ["-DUNICODE", "-D_UNICODE"], libs: ["advapi32", "bcrypt", "comctl32", "comdlg32", "ole32", "shell32", "user32", "uuid"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "motion", source: .Blood }, Dep { name: "md", source: .Blood }, Dep { name: "mermaid", source: .Blood }, Dep { name: "color", source: .Blood }, Dep { name: "syntax", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "html", source: .Blood }]

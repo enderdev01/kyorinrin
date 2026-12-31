@@ -32,11 +32,17 @@ Se saltan las carpetas ocultas, `node_modules` y los enlaces a otras carpetas, y
 
 ## Editar
 
-Con `⌘E` el Markdown aparece a la izquierda y la página, a la derecha, cambia mientras escribes. Al desplazar el texto, la página lo acompaña.
+Con `⌘E` el Markdown aparece a la izquierda y la página, a la derecha, cambia mientras escribes. Al desplazar uno de los dos lados, el otro lo acompaña.
 
 ![El editor](docs/editor.png)
 
-Tu archivo solo cambia cuando pulsas `⌘S`. Mientras tanto se guarda una copia de seguridad en tu equipo: si sales sin guardar, o la app se cierra sola, al abrirla sigue todo donde estaba. Al cerrar un documento con cambios, pregunta. Si otro programa cambió el archivo, también avisa. Un archivo que no esté en UTF-8 solo se puede leer.
+Tu archivo solo cambia cuando pulsas `⌘S`; arriba se lee si falta guardar o a qué hora se guardó. Mientras tanto se guarda una copia de seguridad en tu equipo: si sales sin guardar, o la app se cierra sola, al abrirla sigue todo donde estaba. Al cerrar un documento con cambios, pregunta.
+
+Si otro programa cambia el archivo que tienes abierto (un agente, por ejemplo), lo ves al momento, sin volver a abrirlo. Si tú tenías cambios sin guardar, los tuyos se quedan y la app te avisa. Un archivo que no esté en UTF-8 solo se puede leer.
+
+## Tema
+
+Sigue el claro u oscuro del sistema. Para elegirlo tú, pulsa **Automático**, al pie de la barra lateral o en la esquina del inicio: cada clic cambia de tema, y se recuerda.
 
 ## Actualizaciones
 

@@ -14,6 +14,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 reader(mut v, s)
             } }
         }
+        if s.path.is_empty() { v.row("tema inicio", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: s.h - 36.0, right: 16.0, bottom: 0.0 }, ..fixed(s.w, s.h) }) { mut v => tone_button(mut v, s) } }
         peek(mut v, s)
         toast(mut v, s)
     }
@@ -54,7 +55,7 @@ const NAV: f32 = SIDEBAR - 24.0
 
 fn sidebar(mut v: ui.View<Msg>, s: State) {
     let l = s.look
-    v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: nav_top(), right: 12.0, bottom: 14.0 } }) { mut v =>
+    v.col("lateral", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: nav_top(), right: 12.0, bottom: 12.0 } }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SIDEBAR - 1.0, 0.0, 1.0, s.h), fill: l.hairline })
         // La firma, al pie.
         write(mut v, "Kyorinrin", 22.0, s.h - 32.0, 150.0, 12.0, SEMIBOLD, l.muted, LEFT)
@@ -75,6 +76,21 @@ fn sidebar(mut v: ui.View<Msg>, s: State) {
         outline_caption(mut v, s)
         if s.folder.is_empty() || s.outline { outline_list(mut v, s) } else { file_tree(mut v, s) }
         zoom_row(mut v, s)
+        // A la altura de la firma.
+        v.row("pie", ui.Box { justify: .End, ..fixed(NAV, 24.0) }) { mut v => tone_button(mut v, s) }
+    }
+}
+
+/// El tema que hay. Cada clic pasa al siguiente.
+fn tone_button(mut v: ui.View<Msg>, s: State) {
+    let l = s.look
+    let style = row_style(mut v, s, l.surface, false, 7.0)
+    v.row("tema", ui.Box { style, align: .Center, pad: ui.Insets.xy(8.0, 0.0), w: .Hug, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.on_click(.Retone)
+        icon(mut v, "i", "circle.lefthalf.filled", 12.0, l.muted)
+        v.spacer("aire", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+        v.text("nombre", s.tone.label(), v.style(ui.Style { font: font(12.0, REGULAR), color: .Some(l.muted) }))
+        spoken(mut v, "Tema: ${s.tone.label()}. Cambiar de tema")
     }
 }
 
@@ -234,7 +250,7 @@ fn source_pane(mut v: ui.View<Msg>, s: State) {
         // Los semáforos de la ventana quedan encima.
         let inset: f32 = if std.os.windows() { 20.0 } else { 88.0 }
         v.row("cabecera", ui.Box { align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 }, ..fixed(s.half(), HEADER) }) { mut v =>
-            write(mut v, if s.dirty { "Cambios sin guardar" } else if s.path == UNTITLED { "Aún no es un archivo" } else { "Guardado" }, inset, 16.5, s.half() - inset - 56.0, 12.0, REGULAR, l.muted, LEFT)
+            write(mut v, s.standing(), inset, 16.5, s.half() - inset - 56.0, 12.0, REGULAR, if s.dirty { l.warning } else { l.muted }, LEFT)
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEADER - 1.0, s.half(), 1.0), fill: l.hairline })
             icon_button(mut v, s, "guardar", "square.and.arrow.down", "Guardar", s.dirty || s.path == UNTITLED, .Save)
         }
@@ -252,8 +268,10 @@ fn header(mut v: ui.View<Msg>, s: State) {
         if s.part > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, HEADER), fill: l.hairline }) }
         // La carpeta va delante si cabe; el nombre, siempre.
         let room = s.pane() - left - 72.0 - right
-        let crumbs = s.crumbs()
-        write(mut v, if v.measure_text(crumbs, font(12.0, REGULAR)) <= room { crumbs } else { s.name() }, left, 16.5, room, 12.0, REGULAR, l.muted, LEFT)
+        // Sin el editor delante, aquí se sabe si falta guardar o si el archivo se actualizó.
+        let note = if s.editing || !s.dirty && s.stamp.is_empty() { "" } else { " · ${s.standing()}" }
+        let crumbs = "${s.crumbs()}$note"
+        write(mut v, if v.measure_text(crumbs, font(12.0, REGULAR)) <= room { crumbs } else { "${s.name()}$note" }, left, 16.5, room, 12.0, REGULAR, l.muted, LEFT)
         if s.scroll > 0.5 || s.part > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, HEADER - 1.0, s.pane(), 1.0), fill: l.hairline }) }
         if back { icon_button(mut v, s, "volver", "chevron.left", "Volver al documento anterior", true, .Back) }
         v.spacer("aire", .Fill, .Fixed { pt: 1.0 })
