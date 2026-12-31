@@ -480,13 +480,15 @@ void kyorinrin_edit_scroll(float line) {
     if (left <= 0) { paragraph(all, n, start, &s, &top, &low); y = top + (low - top) * (line - (float)(int)line); }
     free(all);
     float to = y * (float)rest / (float)s.nMax;
+    // El final se pide por su nombre: redondear dejaría tapado el último renglón.
+    if (to >= (float)rest - 1) { SendMessageW(text, WM_VSCROLL, SB_BOTTOM, 0); return; }
     POINT p = { 0, (LONG)(to < 0 ? 0 : to > (float)rest ? (float)rest : to) };
     SendMessageW(text, EM_SETSCROLLPOS, 0, (LPARAM)&p);
     // En textos muy altos RichEdit se queda corto: lo que falte, por renglones.
     SCROLLINFO now = scrolled();
     LONG rows = (LONG)SendMessageW(text, EM_GETLINECOUNT, 0, 0), missing = p.y - now.nPos;
     int tall = rows > 0 ? s.nMax / rows : 0;
-    if (tall > 0 && labs(missing) > 2 * tall) SendMessageW(text, EM_LINESCROLL, 0, missing / tall);
+    if (tall > 0 && labs(missing) >= tall) SendMessageW(text, EM_LINESCROLL, 0, missing / tall);
 }
 
 int32_t kyorinrin_clock(void) {

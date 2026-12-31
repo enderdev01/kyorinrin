@@ -54,13 +54,13 @@ try {
     Pulsar ($r[2] - 9 * $scale) (($r[3] + 40 * $scale) / 2)
     Entre 'hoja-a-la-mitad' 0.45 0.55; Foto 'editor-1-mitad'
     Pulsar ($r[2] - 9 * $scale) ($r[3] - 20 * $scale); Rueda $hoja -1 30
-    Entre 'hoja-al-final' 0.999 1.01; Foto 'editor-2-final'
+    Entre 'hoja-al-final' 0.9999 1.01; Foto 'editor-2-final'
     # El editor manda: arriba del todo, y al final. Después, un paso de la hoja mueve poco al editor: ella ya estaba ahí.
     Pulsar $texto ($r[3] / 2)
     [K.E]::SendMessageW($edit, 0x115, 6, 0) | Out-Null; Start-Sleep 1
     Rueda $hoja -1 1; Entre 'editor-arriba' 0 0.01; Foto 'editor-3-arriba'
     [K.E]::SendMessageW($edit, 0x115, 7, 0) | Out-Null; Start-Sleep 1
-    Entre 'editor-abajo' 0.999 1.01; Foto 'editor-4-abajo'
+    Entre 'editor-abajo' 0.9999 1.01; Foto 'editor-4-abajo'
     Rueda $hoja 1 1; Entre 'editor-abajo-y-un-paso' 0.985 0.9999
 
     # Otro programa escribe en el archivo.
