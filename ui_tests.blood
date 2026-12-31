@@ -265,8 +265,20 @@ test "cada línea del editor cae donde se lee" {
         std.r#test.assert_eq("títulos", s.titles.len(), 2)
         std.r#test.assert_eq("Dos", s.height_of(s.titles[1].0.to_f32()), s.page.heads[1].y + MARGIN_TOP)
         assert std.f32.abs(s.line_at(s.height_of(20.0)) - 20.0) < 0.05
-        s.accompany(10000.0, 1.0)
+        s.accompany(10000.0)
         std.r#test.assert_eq("final con final", s.scroll, s.reach())
+        assert !s.leads
+        // Las líneas en blanco del final no dejan la hoja a medias.
+        s.accompany(TALL.trim().split("\n").len().to_f32())
+        std.r#test.assert_eq("última línea", s.scroll, s.reach())
+        // Quien desplaza la hoja manda sobre el editor, y la ida y la vuelta caen en el mismo sitio.
+        s.apply(.End)
+        assert s.leads && s.line_beside(s.scroll) >= s.titles[1].0.to_f32()
+        for share in [0.0f32, 0.3, 0.7, 1.0] {
+            let y = s.reach() * share
+            s.accompany(s.line_beside(y))
+            std.r#test.assert_msg(std.f32.abs(s.scroll - y) < 0.5, "ida y vuelta: $y ${s.scroll}")
+        }
         s.reveal(0.0)
         std.r#test.assert_eq("lo escrito se ve", s.scroll, 0.0f32)
         std.r#test.assert_eq("código", title_lines("```\n# no\n```\n# sí\n#no").len(), 1)
@@ -447,5 +459,53 @@ test "la mascota se asoma con una versión nueva, y se va si se le pide" {
         // En el inicio ya está la mascota grande.
         s.apply(.Close)
         assert !s.peeking() && s.news()
+    }
+}
+
+test "el tema se elige, y cada clic cambia algo" {
+    let s = State { look: Scheme.new(false) }
+    for want in [(Tone.Dark, true), (Tone.Light, false), (Tone.System, false)] { s.apply(.Retone); assert s.tone == want.0 && s.look.dark == want.1 && s.save }
+    s.night = true
+    s.tint()
+    assert s.look.dark
+    s.apply(.Retone)
+    assert s.tone == Tone.Light && !s.look.dark
+}
+
+test "el tema y el tamaño se recuerdan" {
+    provide { std.sys.MemFs } {
+        for tone in [Tone.System, Tone.Light, Tone.Dark] {
+            save(State { look: Scheme.new(true), zoom: 4, tone, recents: ["/a.md"] }, "/d")
+            let s = State { look: Scheme.new(true) }
+            restore_saved(mut s, "/d")
+            assert s.tone == tone && s.zoom == 4 && s.recents.len() == 1
+        }
+        // Como lo dejaba la 0.3.0.
+        std.sys.Fs.write_atomic("/d/recientes.txt", "3\n/b.md\n") ?? ()
+        let s = State { look: Scheme.new(true) }
+        restore_saved(mut s, "/d")
+        assert s.tone == Tone.System && s.zoom == 3
+    }
+}
+
+test "lo que otro programa escribe se ve, y nunca pisa lo que no se ha guardado" {
+    provide { HalfText } {
+        let s = opened(true, 1120.0, 780.0, "# Uno\n")
+        s.show_source("# Uno\r\n")
+        s.apply(.Edit)
+        s.fill = false
+        assert !s.disk("# Uno\r\n") && !s.disk("# Uno\n") && !s.fill
+        assert s.disk("# Dos\n") && s.source == "# Dos\n" && !s.dirty && s.fill
+        s.fill = false
+        s.apply(.Typed { text: "# Mío\n" })
+        assert !s.disk("# Tres\n") && s.source == "# Mío\n" && s.dirty && s.clash && s.telling
+        std.r#test.assert_eq("defectos", flaws(s, "choque").len(), 0)
+        // Se avisa una vez por documento, no a cada cambio.
+        let told = s.notices
+        assert !s.disk("# Cuatro\n") && s.notices == told
+        // Guardar sigue comparando con lo que se abrió, así que preguntará.
+        std.r#test.assert_eq("base", s.saved, "# Dos\n")
+        // Si el disco acaba igual que lo de aquí, ya está guardado.
+        assert !s.disk("# Mío\n") && !s.dirty && !s.clash && !s.fill
     }
 }

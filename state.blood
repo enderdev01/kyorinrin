@@ -5,7 +5,7 @@ namespace kyorinrin
 pub const NAME: str = "Kyorinrin"
 pub const APP_ID: str = "dev.onilabs.kyorinrin"
 /// La misma que en `package.blood`.
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 /// Hace de ruta para lo que se pegó o se escribe desde cero: todavía no es un archivo.
 pub const UNTITLED: str = "Sin título"
@@ -72,6 +72,8 @@ pub enum Msg {
     Bar { share: f32 }
     BarEnd
     Zoom { step: i64 }
+    /// Pasa al tema siguiente: el del sistema, claro u oscuro.
+    Retone
     Link { link: u64 }
     Follow { to: str }
     CopyCode { index: u64 }
@@ -103,6 +105,9 @@ pub struct State {
     /// Sin animaciones: lo pide el sistema o son capturas.
     still: bool = false
     zoom: u64 = NORMAL
+    /// El tema que se eligió, y si el sistema está en oscuro.
+    tone: Tone = .System
+    night: bool = false
     path: str = ""
     /// La carpeta abierta, sin barra al final, y sus documentos.
     folder: str = ""
@@ -130,6 +135,10 @@ pub struct State {
     source: str = ""
     saved: str = ""
     dirty: bool = false
+    /// Cuándo se guardó o se actualizó por última vez. Vacío si no ha pasado desde que se abrió.
+    stamp: str = ""
+    /// Otro programa cambió el archivo y aquí hay cambios sin guardar.
+    clash: bool = false
     /// Cómo eran los saltos y el principio del archivo, para guardarlo igual.
     crlf: bool = false
     bom: bool = false
@@ -158,6 +167,8 @@ pub struct State {
     stale: bool = false
     scroll: f32 = 0.0
     glide: Option<Glide> = .None
+    /// Lo último que se desplazó fue la hoja: el editor la sigue. Si no, al revés.
+    leads: bool = false
     now: u64 = 0
     born: u64 = 0
     /// Desde cuándo se mueve la mascota: al rato se queda quieta y no gasta.
@@ -279,6 +290,7 @@ pub fn State.offset(s: State, now: u64) -> f32 {
 
 fn State.move_to(mut s: State, y: f32, smooth: bool) {
     let from = s.offset(s.now)
+    s.leads = true
     s.scroll = std.num.clamp(y, 0.0, s.reach())
     s.glide = if smooth && !s.still && std.f32.abs(from - s.scroll) > 1.0 { .Some(Glide { from, at: s.now }) } else { .None }
 }
@@ -425,6 +437,12 @@ pub fn State.apply(mut s: State, move msg: Msg) {
         .Zoom { step } => {
             let next = if step == 0 { NORMAL } else { std.num.clamp(s.zoom.to_i64() + step, 0, ZOOMS.len.to_i64() - 1).to_u64() }
             if next != s.zoom { s.zoom = next; s.stale = true; s.save = true }
+        }
+        .Retone => {
+            // Primero el contrario del que se ve: así un clic siempre cambia algo.
+            s.tone = match s.tone { .System => if s.night { .Light } else { .Dark }, .Dark => if s.night { .System } else { .Light }, .Light => if s.night { .Dark } else { .System } }
+            s.tint()
+            s.save = true
         }
         .Link { link } => { let to = s.doc.links[link - 1].clone(); s.follow(to) }
         .Follow { to } => s.follow(to)
@@ -592,7 +610,41 @@ fn State.clear(mut s: State) {
     s.glide = .None
     s.selection = .None
     s.press = .None
+    s.stamp = ""
+    s.clash = false
     s.dismiss()
+}
+
+/// Pone los colores del tema elegido.
+pub fn State.tint(mut s: State) {
+    let dark = match s.tone { .System => s.night, .Dark => true, .Light => false }
+    if dark != s.look.dark { s.look = Scheme.new(dark); s.stale = true }
+}
+
+/// Si lo que se ve está guardado, en pocas palabras.
+pub fn State.standing(s: State) -> str {
+    if s.clash { "Sin guardar · el archivo cambió fuera" }
+    else if s.dirty { if std.os.windows() { "Sin guardar · Ctrl S para guardar" } else { "Sin guardar · ⌘S para guardar" } }
+    else if s.path == UNTITLED { "Aún no es un archivo" }
+    else if s.stamp.is_empty() { "Guardado" } else { s.stamp.clone() }
+}
+
+/// El archivo del disco dice `raw`. Verdadero si es nuevo y ya está en `source`: falta enseñarlo.
+/// Lo que no se ha guardado aquí no se pisa.
+pub fn State.disk(mut s: State, raw: str) -> bool {
+    let now = unified(raw)
+    if now == s.saved { s.clash = false; return false }
+    if s.dirty && now != s.source {
+        if !s.clash { s.clash = true; s.tell("«${s.name()}» cambió fuera de Kyorinrin. Lo tuyo sigue aquí: al guardar podrás elegir.") }
+        return false
+    }
+    s.clash = false
+    let same = now == s.source
+    let (fill, unread) = (s.fill, s.unread)
+    s.show_source(raw)
+    // Es lo mismo que ya había en el editor: no hay que tocarlo.
+    if same { s.fill = fill; s.unread = unread }
+    !same
 }
 
 /// El Markdown de un documento recién abierto.
@@ -648,7 +700,10 @@ fn title_lines(source: str) -> Vec<(u64, str)> {
 /// Qué altura de la hoja corresponde a cada línea: los títulos casan y entre ellos se reparte.
 fn State.pairs(s: State) -> Vec<(f32, f32)> {
     let lines: f32 = 1.0
-    for i in 0..s.source.len() { if s.source.byte(i) == 10u8 { lines = lines + 1.0 } }
+    // Las líneas en blanco del final no se leen.
+    let last = s.source.len()
+    while last > 0 && s.source.byte(last - 1) <= 32u8 { last -= 1 }
+    for i in 0..last { if s.source.byte(i) == 10u8 { lines = lines + 1.0 } }
     let out: Vec<(f32, f32)> = [(0.0f32, 0.0f32)]
     let from: u64 = 0
     for t in s.titles {
@@ -671,13 +726,23 @@ pub fn State.line_at(s: State, y: f32) -> f32 {
     0.0
 }
 
-/// La hoja acompaña al editor: `line` está a esa parte (`share`) de su alto.
-pub fn State.accompany(mut s: State, line: f32, share: f32) { let y = s.height_of(line) - share * s.view_h(); s.move_to(y, false) }
+// Cada lado se mira a la altura por la que va: arriba del todo, su primer punto; al final, el último. Así los dos empiezan y acaban juntos.
+
+/// La hoja acompaña al editor, que va por `line`.
+pub fn State.accompany(mut s: State, line: f32) {
+    let y = s.height_of(line) * s.reach() / (s.reach() + s.view_h())
+    s.move_to(y, false)
+    s.leads = false
+}
+
+/// Al revés: la línea que le toca al editor con la hoja en `y`.
+pub fn State.line_beside(s: State, y: f32) -> f32 { if s.reach() <= 0.0 { 0.0 } else { s.line_at(y * (s.reach() + s.view_h()) / s.reach()) } }
 
 /// Que se vea lo que se está escribiendo.
 pub fn State.reveal(mut s: State, line: f32) {
     let y = s.height_of(line)
     if y < s.scroll + 24.0 || y > s.scroll + s.view_h() - 60.0 { s.move_to(y - s.view_h() * 0.45, true) }
+    s.leads = false
 }
 
 /// Cambia lo que se lee por lo que se acaba de escribir, sin mover la hoja.

@@ -41,6 +41,10 @@ pub extern service Native {
     fn edit_key() -> i32 = "kyorinrin_edit_key";
     /// 0: qué parte se ha desplazado. 1: la línea que hay a esa parte del alto. 2: la línea del cursor.
     fn edit_spot(what: i32) -> f32 = "kyorinrin_edit_spot";
+    /// Desplaza el editor para que vaya por esa línea: lo contrario de `edit_spot(1)`.
+    fn edit_scroll(line: f32) = "kyorinrin_edit_scroll";
+    /// La hora de aquí, en minutos desde medianoche.
+    fn clock() -> i32 = "kyorinrin_clock";
 }
 
 /// Aparte de `Native` porque se llama desde otro hilo.
@@ -59,13 +63,14 @@ pub struct Shots { folder: str, step: u64 = 0, dark: bool }
 fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<Feed>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native, Seal, ui.WindowHost, ui.engine.HostTextProbe } {
     if shots.is_none() { if Native.hand_over(file ?? "") != 0 { return } }
-    let s = State { look: Scheme.new(Native.dark() != 0), w: size.0, h: size.1, load: file.clone() }
+    let night = Native.dark() != 0
+    let s = State { look: Scheme.new(night), night, w: size.0, h: size.1, load: file.clone() }
     s.still = shots.is_some() || Native.still() != 0
     s.born = std.sys.Clock.now()
     s.now = s.born
     s.lively = s.born
     let home = data_folder()
-    if shots.is_none() { restore_saved(mut s, home) }
+    if shots.is_none() { restore_saved(mut s, home); s.tint() }
     s.feed = feed.clone()
     s.data = home.clone()
     s.opening = feed.is_some()
@@ -78,6 +83,7 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
     let top: Vec<f32> = []
     let fresh = true
     let guard = Guard {}
+    let watch = Watch {}
     let cancel = std.sync.Atomic.new(false)
     let mail: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move mail)
@@ -100,7 +106,7 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
             if s.glide is .Some(g) { if s.now > g.at + 300000000 { s.glide = .None } }
             let was_focused = s.focused
             s.apply(move msg)
-            if s.focused && !was_focused && Native.dark() != 0 != s.look.dark { s.look = Scheme.new(!s.look.dark); s.stale = true }
+            if s.focused && !was_focused { s.night = Native.dark() != 0; s.tint() }
             if host != 0 { s.settle(host); let _ = s.trace(host) }
             if s.notices != s.told { s.told = s.notices; cmds.after(std.time.millis(s.linger().to_i64()), .Expire { id: s.notices }) }
         },
@@ -172,6 +178,8 @@ fn window(file: Option<str>, shots: Option<str>, size: (f32, f32), feed: Option<
         if s.pending.take() is .Some(wish) { if settled(mut s) { s.dirty = false; s.apply(move wish) } else { desk.focus = std.sys.Clock.now() + 100000000 }; changed = true }
         if s.write { s.write = false; let _ = keep(mut s); changed = true }
         if host != 0 && shots.is_none() { if edit(mut r, mut s, mut desk, mut used, host) { changed = true } }
+        // Después del editor, que ya contó lo que se escribió; y se vuelve a él enseguida, antes de que llegue otra letra.
+        if host != 0 && shots.is_none() { if refresh(mut r, mut s, mut watch, mut desk, mut used, host) { changed = true; let _ = edit(mut r, mut s, mut desk, mut used, host) } }
         if shots.is_none() && !protect(s, mut guard, home) && s.quit {
             // Sin copia de seguridad (el disco lleno, por ejemplo), salir sí perdería los cambios.
             let other: Option<u64> = .None
@@ -212,6 +220,8 @@ fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, motion: ui.MotionPref
     if s.peek_moves() { sh.every("asoma", std.time.millis(33), .Tick) }
     // En el Mac un documento soltado despierta a la app; en Windows espera aquí como mucho esto. El editor también se mira así.
     if std.os.windows() || s.editing { sh.every("correo", std.time.millis(400), .Tick) }
+    // Mirar si otro programa cambió el archivo.
+    else if !s.path.is_empty() && s.path != UNTITLED { sh.every("disco", std.time.millis(1000), .Tick) }
 }
 
 fn received(got: i32, buf: Vec<u8>) -> Option<str> { if got <= 0 { .None } else { .Some(std.text.from_utf8_lossy(buf[0..got.to_u64()])) } }
@@ -318,6 +328,10 @@ struct Desk {
     revision: i32 = 0
     share: f32 = 0.0
     line: f32 = 0.0
+    /// La altura de la hoja que ya sigue el editor.
+    at: f32 = -1.0
+    /// La línea del cursor, para dejarlo donde estaba al cambiar el texto. Negativa si da igual.
+    caret: f32 = -1.0
     typed: u64 = 0
     /// Cuándo devolverle el teclado: tras cancelar una salida, Blood enseña otra vez la ventana y se lo queda.
     focus: u64 = 0
@@ -339,7 +353,10 @@ fn edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut d: Desk, mut u
     }
     if s.fill {
         s.fill = false
-        Native.edit_fill(s.source, if s.scroll > 0.0 { s.line_at(s.scroll) } else { 0.0 })
+        Native.edit_fill(s.source, if d.caret >= 0.0 { d.caret } else if s.scroll > 0.0 { s.line_at(s.scroll) } else { 0.0 })
+        d.caret = -1.0
+        d.at = -1.0
+        s.leads = true
         d.revision = Native.edit_revision()
         d.share = -1.0
         // Preparar el editor tarda: que ese rato no se coma el principio del movimiento.
@@ -367,10 +384,18 @@ fn edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut d: Desk, mut u
         d.line = Native.edit_spot(1)
         changed = true
     }
+    let at = s.offset(s.now)
+    if s.leads && !s.unread && at != d.at {
+        d.at = at
+        Native.edit_scroll(s.line_beside(at))
+        // Lo que se movió por esto no es cosa de quien escribe.
+        d.share = Native.edit_spot(0)
+        d.line = Native.edit_spot(1)
+    }
     let (share, line) = (Native.edit_spot(0), Native.edit_spot(1))
     if share != d.share || line != d.line {
         // Al abrirse, la hoja ya está donde se leía.
-        if d.share >= 0.0 && s.slide.is_none() && !s.unread { s.accompany(line, share); changed = true }
+        if d.share >= 0.0 && s.slide.is_none() && !s.unread { s.accompany(line); changed = true }
         d.share = share
         d.line = line
     }
@@ -381,6 +406,43 @@ fn edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut d: Desk, mut u
     }
     changed
 }
+
+/// Cómo estaba el archivo que se ve la última vez que se miró.
+struct Watch { path: str = "", modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }, len: u64 = 0, at: u64 = 0, blank: bool = false }
+
+/// Si otro programa cambió el archivo que se ve, lo enseña como está ahora, sin mover la hoja. Verdadero si cambió algo.
+fn refresh(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut w: Watch, mut d: Desk, mut used: Vec<ui.ImageId>, host: u64) -> bool needs { std.sys.Fs, std.sys.Clock, Native, ui.WindowHost, ui.engine.HostTextProbe } {
+    if s.path.is_empty() || s.path == UNTITLED || s.load.is_some() || s.pending.is_some() { return false }
+    let now = std.sys.Clock.now()
+    if s.path == w.path && now - w.at < 700000000 { return false }
+    w.at = now
+    // Si no está, puede ser que lo estén cambiando por otro: ya se verá.
+    let found = try { std.sys.Fs.stat(s.path)? } catch { std.sys.IoError { .. } => return false }
+    if s.path == w.path && found.modified == w.modified && found.len == w.len { return false }
+    // Vacío de repente suele ser que lo están escribiendo: se espera a la siguiente.
+    if found.len == 0 && !s.saved.is_empty() && !w.blank { w.blank = true; return false }
+    let bytes = try { std.sys.Fs.read_regular_bounded(s.path, MAX_FILE)? } catch { std.sys.IoError { .. } => return false }
+    w.path = s.path.clone()
+    w.modified = found.modified
+    w.len = found.len
+    w.blank = false
+    let raw = bytes.view_of()
+    for i in 0..std.num.min(raw.len, 8000) { if raw[i] == 0u8 { return false } }
+    let text = std.text.from_utf8_lossy(raw)
+    let (dirty, clash) = (s.dirty, s.clash)
+    if !s.disk(text) { return s.dirty != dirty || s.clash != clash }
+    if s.editing && d.shown { d.caret = Native.edit_spot(2) }
+    s.stamp = "Actualizado a las ${hour()}"
+    let doc = read(s.source)
+    let pics = pictures(mut r, s, s.path, doc, true, mut used)
+    s.retype(move doc, move pics, host)
+    s.frozen = std.bytes.of_str(text).view_of() != raw
+    if s.frozen && s.editing { s.apply(.Edit) }
+    true
+}
+
+/// «9:05».
+fn hour() -> str needs { Native } { let m = Native.clock(); "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}" }
 
 /// Pregunta qué hacer con los cambios. Verdadero si se puede seguir.
 fn settled(mut s: State) -> bool needs { std.sys.Fs, Native } {
@@ -404,6 +466,8 @@ fn keep(mut s: State) -> bool needs { std.sys.Fs, Native } {
     s.version += 1
     s.tour = false
     s.dirty = false
+    s.clash = false
+    s.stamp = "Guardado a las ${hour()}"
     if path != s.path { s.path = path.clone(); s.remember(path); s.unread = true; s.rescan = !s.folder.is_empty() }
     s.done("Guardado")
     true
@@ -518,12 +582,15 @@ fn data_folder() -> str needs { std.sys.Env } {
 fn restore_saved(mut s: State, folder: str) needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read_regular_bounded("$folder/recientes.txt", 200000)? } catch { std.sys.IoError { .. } => return }
     let lines = std.text.from_utf8_lossy(bytes.view_of()).split("\n")
-    s.zoom = std.num.min(std.num.parse_u64(lines[0]) ?? NORMAL, ZOOMS.len - 1)
+    // «2» o «2 oscuro»: el tamaño de letra y el tema.
+    let first = lines[0].split(" ")
+    s.zoom = std.num.min(std.num.parse_u64(first[0]) ?? NORMAL, ZOOMS.len - 1)
+    if first.len() > 1 { s.tone = match first[1] { "claro" => .Light, "oscuro" => .Dark, _ => .System } }
     for i in 1..lines.len() { if !lines[i].is_empty() && s.recents.len() < MAX_RECENTS { s.recents.push(lines[i].clone()) } }
 }
 
 fn save(s: State, folder: str) needs { std.sys.Fs } {
-    let text = "${s.zoom}\n"
+    let text = "${s.zoom}${match s.tone { .System => "", .Light => " claro", .Dark => " oscuro" }}\n"
     for r in s.recents { if !r.contains("\n") { text.push("$r\n") } }
     // Si no se puede guardar, solo se pierden los recientes.
     std.sys.Fs.create_dir(folder) ?? ()

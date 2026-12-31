@@ -219,7 +219,6 @@ static void make_editor(void) {
     text.autoresizingMask = NSViewWidthSizable;
     text.textContainer.widthTracksTextView = YES;
     text.textContainerInset = NSMakeSize(20, 20);
-    text.layoutManager.allowsNonContiguousLayout = YES;
     text.richText = NO;
     text.importsGraphics = NO;
     text.allowsUndo = YES;
@@ -296,6 +295,9 @@ void kyorinrin_edit_fill(const uint8_t *bytes, size_t len, float line) {
     NSUInteger at = 0;
     for (int i = 0; i < (int)line && at < text.string.length; i++) at = NSMaxRange([text.string lineRangeForRange:NSMakeRange(at, 0)]);
     text.selectedRange = NSMakeRange(MIN(at, text.string.length), 0);
+    // Repartido a trozos, el alto es una estimación y no se llega al final. shortcut: con un texto enorme, repartirlo entero tardaría demasiado.
+    text.layoutManager.allowsNonContiguousLayout = text.string.length > 300000;
+    if (!text.layoutManager.allowsNonContiguousLayout) [text.layoutManager ensureLayoutForTextContainer:text.textContainer];
     [text.layoutManager ensureLayoutForCharacterRange:NSMakeRange(0, MIN(at + 1, text.string.length))];
     [text scrollPoint:NSMakePoint(0, at ? NSMinY(letter(at)) - 8 : 0)];
     [window makeFirstResponder:text];
@@ -309,6 +311,33 @@ int32_t kyorinrin_edit_read(uint8_t *out, size_t cap) {
     return (int32_t)used;
 }
 int32_t kyorinrin_edit_key(void) { int32_t c = command; command = 0; return c; }
+
+// Dónde empieza y dónde acaba, en las medidas del texto, el párrafo que empieza en `start`. El primero y el último llegan hasta los bordes.
+static void paragraph(NSUInteger start, CGFloat *top, CGFloat *low) {
+    NSUInteger end = NSMaxRange([text.string lineRangeForRange:NSMakeRange(start, 0)]);
+    *top = start ? NSMinY(letter(start)) : 0;
+    *low = end < text.string.length ? NSMinY(letter(end)) : text.frame.size.height;
+}
+
+void kyorinrin_edit_scroll(float line) {
+    NSString *all = text.string;
+    if (!pane || !all.length) return;
+    NSUInteger start = 0;
+    int n = (int)line;
+    while (n > 0 && start < all.length) { start = NSMaxRange([all lineRangeForRange:NSMakeRange(start, 0)]); n--; }
+    CGFloat top = 0, low = 0;
+    if (start < all.length) paragraph(start, &top, &low);
+    CGFloat tall = text.frame.size.height, rest = tall - scroller.contentView.bounds.size.height;
+    if (rest <= 1) return;
+    CGFloat y = start < all.length ? top + (low - top) * (line - (int)line) : tall;
+    [scroller.contentView scrollToPoint:NSMakePoint(0, MIN(MAX(y * rest / tall, 0), rest))];
+    [scroller reflectScrolledClipView:scroller.contentView];
+}
+
+int32_t kyorinrin_clock(void) {
+    NSDateComponents *now = [NSCalendar.currentCalendar components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:NSDate.date];
+    return (int32_t)(now.hour * 60 + now.minute);
+}
 
 float kyorinrin_edit_spot(int32_t what) {
     if (!pane) return 0;
@@ -327,8 +356,8 @@ float kyorinrin_edit_spot(int32_t what) {
     for (NSRange r = [all rangeOfString:@"\n" options:NSLiteralSearch range:NSMakeRange(0, at)]; r.location != NSNotFound; r = [all rangeOfString:@"\n" options:NSLiteralSearch range:NSMakeRange(start, at - start)]) { line++; start = NSMaxRange(r); }
     if (what == 2) return line;
     // Un párrafo largo ocupa varios renglones: cuenta por dónde va.
-    NSUInteger end = NSMaxRange([all lineRangeForRange:NSMakeRange(start, 0)]);
-    CGFloat top = NSMinY(letter(start)), low = NSMaxY(letter(end ? end - 1 : 0));
+    CGFloat top, low;
+    paragraph(start, &top, &low);
     return line + (low > top ? MIN(MAX((y - top) / (low - top), 0), 1) : 0);
 }
 
