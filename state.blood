@@ -735,8 +735,8 @@ pub fn State.accompany(mut s: State, line: f32) {
     s.leads = false
 }
 
-/// Al revés: la línea que le toca al editor con la hoja en `y`.
-pub fn State.line_beside(s: State, y: f32) -> f32 { if s.reach() <= 0.0 { 0.0 } else { s.line_at(y * (s.reach() + s.view_h()) / s.reach()) } }
+/// Al revés: la línea que le toca al editor con la hoja en `y`. Al final, una que no existe: también pasan las líneas en blanco de abajo.
+pub fn State.line_beside(s: State, y: f32) -> f32 { if s.reach() <= 0.0 { 0.0 } else if y >= s.reach() { 1000000000.0 } else { s.line_at(y * (s.reach() + s.view_h()) / s.reach()) } }
 
 /// Que se vea lo que se está escribiendo.
 pub fn State.reveal(mut s: State, line: f32) {

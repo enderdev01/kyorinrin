@@ -284,7 +284,7 @@ test "cada línea del editor cae donde se lee" {
         std.r#test.assert_eq("última línea", s.scroll, s.reach())
         // Quien desplaza la hoja manda sobre el editor, y la ida y la vuelta caen en el mismo sitio.
         s.apply(.End)
-        assert s.leads && s.line_beside(s.scroll) >= s.titles[1].0.to_f32()
+        assert s.leads && s.line_beside(s.scroll) > s.source.split("\n").len().to_f32()
         for share in [0.0f32, 0.3, 0.7, 1.0] {
             let y = s.reach() * share
             s.accompany(s.line_beside(y))
