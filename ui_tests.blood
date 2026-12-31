@@ -89,6 +89,17 @@ test "se maneja con el ratón y con el teclado" {
         std.r#test.assert_eq("página", s.scroll, s.view_h() - 60.0)
         w.input_with(mut s, .Key { key: .Home }, draw, take)
         std.r#test.assert_eq("inicio", s.scroll, 0.0f32)
+        // La barra va donde se pulsa, y llega hasta el final.
+        let rail = s.view_h() - 24.0
+        for hit in [(0.5f32, s.reach() / 2.0), (0.999, s.reach()), (0.0, 0.0)] {
+            let (bx, by) = (s.w - 9.0, HEADER + 8.0 + rail * hit.0)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Move { x: bx, y: by }, draw, take)
+            w.input_with(mut s, .Down { x: bx, y: by }, draw, take)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Up { x: bx, y: by }, draw, take)
+            std.r#test.assert_msg(std.f32.abs(s.scroll - hit.1) < 3.0, "barra ${hit.0}: ${s.scroll} y no ${hit.1}")
+        }
         // Arrastrar sobre el título lo elige entero.
         let t = s.page.texts[0].at
         let (x, y) = (SIDEBAR + s.left() + t.x, HEADER + MARGIN_TOP + t.y + t.h / 2.0)

@@ -435,7 +435,7 @@ fn scrollbar(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             v.describe_range(share * 100.0, 0.0, 100.0)
         }
         v.on_input { move e => match e.kind {
-            .Down { .. } | .Move => if e.kind is .Move && !s.barring { .Pass } else { .Send(.Bar { share: std.num.clamp((e.y - e.rect.y) / tall, 0.0, 1.0) }) }
+            .Down { .. } | .Move => if e.kind is .Move && !s.barring { .Pass } else { .Send(.Bar { share: std.num.clamp(e.y / tall, 0.0, 1.0) }) }
             .Up { .. } => .Send(.BarEnd)
             _ => .Pass
         } }
